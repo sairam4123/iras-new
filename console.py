@@ -1,323 +1,189 @@
 import asyncio
 import datetime
-import heapq
 import json
 import sys
 
 import climage
 from aioconsole import ainput, aprint
-from pydub import AudioSegment
-from pydub.playback import _play_with_simpleaudio as play
-from tqdm import tqdm
+from fuzzywuzzy import process
 
 from autocomplete import autocomplete
-from iras.build import TYPES, coach_pos_main
-from iras.vox import load_audio
-from player import main as player_main
+from iras import ROOT, build, player
+from iras.build import TYPE_NAMES
+from iras.engine import Engine
 
-station_name = "Tambaram"
-station_code = "TBM"
+STATIONS_FILE = ROOT / "stations.json"
 
-STATIONS_FILE = "stations.json"
+HELP = """Commands:
+  trains              trains being announced
+  queue               what plays next
+  skip                stop the current announcement
+  pause / resume      hold and continue playback
+  fetch               fetch trains now
+  clear               empty the queue
+  vol [0-100]         show or set the volume
+  announce <train>    play a train's announcement next
+  log [n]             last n log lines (20)
+  station <name>      switch station, name or code
+  help                this
+  quit                exit"""
 
-PRIORITY_MAP = {
-    TYPES["arrival_on"]: 1,
-    TYPES["arrival_on_middle"]: 1,
-    TYPES["departure_ready"]: 2,
-    TYPES["on_platform"]: 3,
-    TYPES["arrival_shortly"]: 4,
-    TYPES["arrival_shortly_middle"]: 4,
-    TYPES["arrival"]: 5,
-    TYPES["arrival_middle"]: 5,
-    TYPES["departure"]: 6,
-}
+stations: dict[str, dict] = {}
+station_name_code: dict[str, str] = {}
 
-REPEAT_MAP = {
-    TYPES["arrival_on"]: 3,
-    TYPES["arrival_on_middle"]: 3,
-    TYPES["departure_ready"]: 3,
-    TYPES["on_platform"]: 3,
-    TYPES["arrival_shortly"]: 2,
-    TYPES["arrival_shortly_middle"]: 2,
-    TYPES["arrival"]: 2,
-    TYPES["arrival_middle"]: 2,
-    TYPES["departure"]: 2,
-}
-
-COOLDOWN_MAP = {
-    TYPES["arrival_on"]: 70,  # 1 minute 10 seconds
-    TYPES["arrival_on_middle"]: 70,  # 1 minute 10 seconds
-    TYPES["departure_ready"]: 70,  # 1 minute 10 seconds
-    TYPES["on_platform"]: 90,  # 1 minute 30 seconds
-    TYPES["arrival_shortly"]: 180,  # 3 minutes
-    TYPES["arrival_shortly_middle"]: 180,  # 3 minutes
-    TYPES["arrival"]: 300,  # 5 minutes
-    TYPES["arrival_middle"]: 300,  # 5 minutes
-    TYPES["departure"]: 300,  # 5 minutes
-}
-
-COOLDOWN_BURST_MAP = {
-    TYPES["arrival_on"]: 5,  # 5 seconds
-    TYPES["arrival_on_middle"]: 10,  # 10 seconds
-    TYPES["departure_ready"]: 0,  # 0 seconds
-    TYPES["on_platform"]: 10,  # 10 seconds
-    TYPES["arrival_shortly"]: 30,  # 30 seconds
-    TYPES["arrival_shortly_middle"]: 30,  # 30 seconds
-    TYPES["arrival"]: 60,  # 1 minute
-    TYPES["arrival_middle"]: 60,  # 1 minute
-    TYPES["departure"]: 90,  # 1 minute 30 seconds
-}
+# the captcha waiting for the next line typed, if any
+captcha_answer: asyncio.Future | None = None
 
 
-def fetch_station_name(station_code: str) -> str:
-    station_code = station_code.upper()
-    with open(STATIONS_FILE, "r") as f:
-        stations = json.load(f)
-    return stations.get(station_code, {"name": None})["name"]
-
-
-ANNOUNCEMENTS = []
-
-last_played = {}  # {ann_file: (last_played_time, ann_type, times_played, last_played_burst_time)}
-
-TIME_BETWEEN_ANN_SEC = 70  # 1 minute 10 seconds or 70 seconds
-
-
-async def async_console_captcha_resolver(
+async def console_captcha_resolver(
     sd: str, keys: list[str], error: str, file: str
 ) -> str:
+    global captcha_answer
     image = climage.convert(
         file, width=80, is_unicode=True, is_truecolor=True, is_256color=False
     )
     await aprint(image)
-    key = await ainput(f"{error}\nPossible keys are: {keys}\n> ")
+    await aprint(f"{error}\nPossible keys are: {keys}\nType the key and press Enter.")
+    captcha_answer = asyncio.get_running_loop().create_future()
+    try:
+        key = await captcha_answer
+    finally:
+        captcha_answer = None
     print(f"You selected: {key}")
     return key.strip()
 
 
-# Producer function
-async def fetch_announcements():
+def on_event(kind: str, data):
+    if kind == "log":
+        print(data)
+    elif kind == "now_playing" and data:
+        print(
+            f"Now playing: {data['train_no']} {data['name']} [{data['stage']}]"
+            f" ({data['seconds']:.1f} s)"
+        )
+
+
+def find_station(text: str) -> tuple[str, str] | None:
+    # name or code, close enough is fine, like the autocomplete at startup
+    match = process.extractOne(text.upper(), station_name_code.keys())
+    if not match:
+        return None
+    stn_code = station_name_code[match[0]]
+    return stn_code, stations[stn_code]["name"]
+
+
+def show_trains(engine: Engine):
+    if not engine.trains:
+        print("No trains being announced.")
+        return
+    for train in sorted(engine.trains.values(), key=lambda t: t["time"]):
+        print(
+            f"{train['no']:>6}  {train['name']:<32} PF {train['pf']:<3}"
+            f" {train['time']:%H:%M}  {TYPE_NAMES[train['stage']]}"
+        )
+
+
+def show_queue(engine: Engine):
+    if not engine.queue:
+        print("Queue is empty.")
+        return
+    now = datetime.datetime.now()
+    for entry in engine.queue_list():
+        wait = max(0, int((entry["next_play"] - now).total_seconds()))
+        repeat = f", again every {entry['repeat']} s" if entry["repeat"] else ""
+        print(
+            f"{entry['train_no']:>6}  {entry['name']:<32} {entry['stage']:<22}"
+            f" {entry['plays_left']} left, next in {wait} s{repeat}"
+        )
+
+
+def run_command(engine: Engine, cmd: str, arg: str):
+    if cmd == "help":
+        print(HELP)
+    elif cmd == "trains":
+        show_trains(engine)
+    elif cmd == "queue":
+        show_queue(engine)
+    elif cmd == "skip":
+        engine.skip()
+    elif cmd == "pause":
+        engine.pause()
+        print("Paused.")
+    elif cmd == "resume":
+        engine.resume()
+        print("Resumed.")
+    elif cmd == "fetch":
+        engine.fetch_now()
+    elif cmd == "clear":
+        engine.clear_queue()
+        print("Queue cleared.")
+    elif cmd == "vol":
+        if arg:
+            if not arg.isdigit():
+                print("Volume is a number from 0 to 100.")
+                return
+            engine.set_volume(int(arg))
+        print(f"Volume: {player.volume}%")
+    elif cmd == "announce":
+        if not engine.announce(arg):
+            print(f"No announcement for train {arg}, see trains.")
+    elif cmd == "log":
+        n = int(arg) if arg.isdigit() else 20
+        print("\n".join(list(engine.logs)[-n:]))
+    elif cmd == "station":
+        found = find_station(arg) if arg else None
+        if not found:
+            print("Usage: station <name or code>")
+            return
+        engine.set_station(*found)
+    else:
+        print(f"Unknown command: {cmd}, try help")
+
+
+async def command_loop(engine: Engine):
     while True:
-        print("Fetching announcements")
-        async for ann_file, dept_time, ann_type, train_info in player_main(
-            station_name, station_code, captcha_resolver=async_console_captcha_resolver
-        ):
-            current_time = datetime.datetime.now()
-            train_no = train_info["train"]["no"]
-            await aprint(
-                f"Dept Time: {dept_time}, Announcement: {ann_file}, Type: {ann_type}, Train No: {train_no}"
-            )
-            priority = PRIORITY_MAP.get(ann_type, 5)  # default priority is 5
-            last_played_time, last_ann_type, times_played, last_played_burst_time = (
-                last_played.get(train_no, (None, None, 0, None))
-            )
-            if last_ann_type is not None and last_played_time is not None:
-                priority = wait_time_priority(priority, current_time, last_played_time)
-            for _ in range(REPEAT_MAP.get(ann_type, 2)):  # default repeat is 2
-                heapq.heappush(
-                    ANNOUNCEMENTS,
-                    (
-                        priority,
-                        dept_time,
-                        ann_file,
-                        ann_type,
-                        train_no,
-                    ),
-                )
-            if (
-                ann_type == TYPES["arrival"] or ann_type == TYPES["departure"]
-            ):  # coach position announcements
-                coach_pos_announcement = await coach_pos_main(
-                    train_no,
-                    train_info["train"]["name"],
-                    captcha_resolver=async_console_captcha_resolver,
-                )
-                heapq.heappush(
-                    ANNOUNCEMENTS,
-                    (
-                        priority,
-                        dept_time,
-                        coach_pos_announcement,
-                        4,
-                        f"{train_no}_coach_pos",
-                    ),
-                )
-
-        await asyncio.sleep(TIME_BETWEEN_ANN_SEC)
-
-
-def wait_time_priority(cur_priority, cur_time, last_played_time):
-    # increase priority to improve chances of being played if the announcement was played more than 5 mins ago, but only for critical announcements (priority 1 and 2)
-    if (
-        cur_priority in [1, 2]
-        and last_played_time is not None
-        and (cur_time - last_played_time).total_seconds() > 300
-    ):
-        return (
-            cur_priority - 1
-        )  # increase priority by 1 level (1 becomes 0, 2 becomes 1)
-
-    # increase priority to improve chances of being played if the announcement was played more than 10 mins, but for non-critical announcements (priority >3)
-    if (
-        cur_priority > 3
-        and last_played_time is not None
-        and (cur_time - last_played_time).total_seconds() > 600
-    ):
-        return cur_priority - 1  # increase priority by 1 level
-    return cur_priority
-
-
-# hi-IN-Chirp3-HD-Vindemiatrix
-# Consumer function
-async def play_announcements():
-    while True:
-        if len(ANNOUNCEMENTS) > 0:
-            priority, dept_time, ann_file, ann_type, train_no = heapq.heappop(
-                ANNOUNCEMENTS
-            )
-            await aprint(
-                f"Now Playing: Priority: {priority}, Dept Time: {dept_time}, Announcement: {ann_file}, Type: {ann_type}, Train No: {train_no}"
-            )
-            await aprint(f"Announcement Queue Length: {len(ANNOUNCEMENTS)}")
-
-            current_time = datetime.datetime.now()
-            if dept_time is None:
-                dept_time = current_time
-
-            if (
-                dept_time - current_time
-            ).total_seconds() < -60:  # announcement is more than 1 min late
-                print(
-                    f"Announcement time is in the past, skipping. {dept_time} < {current_time} - {(dept_time - current_time).seconds:.2f} seconds; {ann_file}"
-                )
-                continue
-
-            # Ignore the announcement if it's already played for the specific train in the last 5 mins but only for the same type of announcement. For example, if an arrival announcement is played, then ignore any subsequent arrival announcements for the same train for the next 5 mins, but allow departure announcements for the same train.
-            last_played_time, last_ann_type, times_played, last_played_burst_time = (
-                last_played.get(train_no, (None, None, 0, None))
-            )
-            max_play_times = REPEAT_MAP.get(ann_type, 2)  # default max play times is 2
-            cooldown_time = COOLDOWN_MAP.get(
-                ann_type, 300
-            )  # default cooldown is 5 mins
-            burst_cooldown_time = COOLDOWN_BURST_MAP.get(
-                ann_type, 60
-            )  # default burst cooldown is 1 min
-            if times_played >= max_play_times:
-                if (
-                    last_played_time is not None
-                    and (current_time - last_played_time).total_seconds()
-                    < cooldown_time
-                    and (last_ann_type == ann_type)
-                ):
-                    print(
-                        f"Skipping announcement {ann_file} as it has already been played {times_played} times (max allowed: {max_play_times}) [Type: {ann_type}] and is on cooldown. Last played {(current_time - last_played_time).total_seconds()} seconds ago. Train No: {train_no} | Last Announcement Type: {last_ann_type} | Cooldown: {cooldown_time} seconds | Burst Cooldown: {burst_cooldown_time} seconds"
-                    )
-                    continue
-                last_played[train_no] = (
-                    current_time,
-                    ann_type,
-                    0,
-                    current_time,
-                )  # reset times played for this train and announcement type
-                print(
-                    f"Reset times played for this train and announcement type [Type: {ann_type}] [Train No: {train_no}] | [Last Announcement Type: {last_ann_type}] | Last played {(current_time - last_played_time).total_seconds()} seconds ago. | Cooldown: {cooldown_time} seconds | Burst Cooldown: {burst_cooldown_time} seconds"
-                )
-                times_played = 0
-            elapsed = (
-                (current_time - last_played_burst_time).total_seconds()
-                if last_played_burst_time is not None
-                else None
-            )
-            if (
-                elapsed is not None
-                and elapsed < burst_cooldown_time
-                and last_ann_type == ann_type
-            ):
-                print(
-                    f"Skipping announcement {ann_file} as it is on burst cooldown. Last played {(current_time - last_played_burst_time).total_seconds()} seconds ago. Train No: {train_no} | Last Announcement Type: {last_ann_type}"
-                )
-                continue
-
-            ann_seg: AudioSegment = load_audio(ann_file)
-            print(
-                f"Playing announcement: {ann_file} - {len(ann_seg) / 1000:.2f} seconds long"
-            )
-            playback = None
-            try:
-                tqdm_bar = tqdm(
-                    total=len(ann_seg) / 1000, unit="s", desc=f"Playing {ann_file}"
-                )
-                playback = play(ann_seg)
-                i = 0
-                while playback.is_playing():
-                    await asyncio.sleep(0.5)
-                    i += 0.5
-                    tqdm_bar.update(0.5)
-                    tqdm_bar.set_postfix_str(
-                        f"Playing {ann_file} - {i:.2f}/{len(ann_seg) / 1000:.2f} seconds"
-                    )
-                    # if i % 2 == 0:  # Print every 1 second (0.5 * 2)
-                    #     print(
-                    #         f"Announcement {ann_file} is playing {i}/{len(ann_seg) / 1000:.2f}..."
-                    #     )
-                else:
-                    print("Exited playback loop, announcement finished playing.")
-                print(f"Calling wait_done() for announcement {ann_file}...")
-                playback.wait_done()
-                print(f"Announcement {ann_file} finished playing.")
-
-            except KeyboardInterrupt:
-                print("Playback interrupted")
-                if playback:
-                    playback.stop()
-                break
-            except Exception as e:
-                print(f"Error playing announcement {ann_file}: {e}")
-
-            current_time = datetime.datetime.now()
-            last_played[train_no] = (
-                current_time,
-                ann_type,
-                times_played + 1,
-                current_time,
-            )
-        else:
-            await asyncio.sleep(1)
+        try:
+            line = await ainput("captcha> " if captcha_answer else "> ")
+        except EOFError:
+            return
+        line = line.strip()
+        # a waiting captcha takes the line, the command prompt waits its turn
+        if captcha_answer and not captcha_answer.done():
+            captcha_answer.set_result(line)
+            continue
+        if not line:
+            continue
+        cmd, _, arg = line.partition(" ")
+        cmd = cmd.lower()
+        if cmd in ("quit", "exit"):
+            return
+        run_command(engine, cmd, arg.strip())
 
 
 async def main():
-    global station_name, station_code
+    global stations, station_name_code
+    build.load()
 
-    autocomplete_prompt = "Select station:> "
-    options = set()
-    stations = {}
-    with open(STATIONS_FILE, "r") as f:
-        stations = json.load(f)
-        options = {station["name"] for station in stations.values()}.union(
-            {code for code in stations}
-        )
-
-    station_name_code = {
-        station["name"]: code for code, station in stations.items()
-    } | {code: code for code in stations}
-    autocomplete_station_name = autocomplete(autocomplete_prompt, options)
-    # if it's code, then fetch the name, if it's name, then fetch the code
-    station_code = station_name_code.get(
-        autocomplete_station_name, autocomplete_station_name
-    )
-    station_name = fetch_station_name(station_code)
-
-    # station_code = (str(await ainput("Select station:> "))).upper().strip()
-    # station_name = fetch_station_name(station_code)
-    if station_name is None or station_code is None:
+    stations = json.loads(STATIONS_FILE.read_text())
+    station_name_code = {sta["name"]: code for code, sta in stations.items()} | {
+        code: code for code in stations
+    }
+    picked = autocomplete("Select station:> ", set(station_name_code))
+    # if it's a code, use it, if it's a name, look its code up
+    stn_code = station_name_code.get(picked, picked)
+    if stn_code not in stations:
         await aprint("Station not found")
         return
-    await aprint("Station selected: " + station_name)
-    fetch = asyncio.create_task(fetch_announcements())
-    play_ann = asyncio.create_task(play_announcements())
+    stn_name = stations[stn_code]["name"]
 
-    await asyncio.gather(fetch, play_ann)
+    engine = Engine(stn_code, stn_name, console_captcha_resolver)
+    engine.listeners.append(on_event)
+    await aprint(f"\nStation selected: {stn_name}. Type help for commands.")
+
+    run = asyncio.create_task(engine.run())
+    await command_loop(engine)
+    run.cancel()
+    player.stop()
 
 
 if __name__ == "__main__":

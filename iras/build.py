@@ -95,7 +95,9 @@ async def coach_pos_main(
     train_correct_number = " ; ".join(train_no[:]) + " ;"
 
     async with ETrainAPIAsync(captcha_resolver=captcha_resolver) as etrain:
-        coach_pos = await etrain.get_coach_positions(train_no, train_name)
+        coach_pos = await etrain.get_coach_positions(
+            train_no, train_name.replace(" ", "-")
+        )
 
     coach_pos_str = ";".join(
         f"{names.coach_pos_abbv.get(c_name, c_name)}: {coach_p}"
