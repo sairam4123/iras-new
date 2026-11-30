@@ -1,6 +1,6 @@
 import datetime
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -25,7 +26,7 @@ from iras.engine import Engine
 from iras.stages import STAGE_LABELS
 
 from .icons import icon, set_icon
-from .settings import SettingsDialog
+from .settings import SettingsPage
 from .stations import station_name
 
 REFRESH_MS = 500  # progress bar and countdowns
@@ -126,8 +127,9 @@ class Dashboard(QWidget):
         self.queue_rows: list[dict] = []  # queue entry in each queue table row
         self.play_buttons: dict[str, QToolButton] = {}  # train no -> its button
         self.filling = False  # the board is being redrawn, not edited
+        self.selected_no: str | None = None  # train selected on the board and queue
+        self.selecting = False  # tables redrawn or selected in code, not clicked
         self.paused_shown: bool | None = None  # what the pause button shows
-        self.settings_dialog = None
 
         # station, fetching, queue and settings
         self.station = QLabel(objectName="title")
@@ -174,7 +176,9 @@ class Dashboard(QWidget):
         self.pause_btn.clicked.connect(self.toggle_pause)
         skip_btn = icon_button("skip", "Skip this announcement", "Skip")
         skip_btn.clicked.connect(engine.skip)
-        self.volume_icon = QLabel(objectName="detail")
+        self.mute_btn = QPushButton(objectName="secondary")
+        self.mute_btn.setIconSize(ICON_SIZE)
+        self.mute_btn.clicked.connect(lambda: engine.set_muted(not player.muted))
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
         self.volume.setValue(player.volume)
@@ -198,7 +202,7 @@ class Dashboard(QWidget):
         row2.addWidget(self.pause_btn)
         row2.addWidget(skip_btn)
         row2.addSpacing(10)
-        row2.addWidget(self.volume_icon)
+        row2.addWidget(self.mute_btn)
         row2.addWidget(self.volume)
         row2.addWidget(self.volume_label)
         layout = QVBoxLayout(now_card)
@@ -216,6 +220,7 @@ class Dashboard(QWidget):
         )
         self.board_table.setColumnWidth(PLAY_COLUMN, 36)
         self.board_table.itemChanged.connect(self.pf_edited)
+        self.board_table.itemSelectionChanged.connect(self.board_selected)
         # a fetch mid-edit would wipe what's being typed, so it waits for this
         self.board_table.itemDelegate().closeEditor.connect(
             lambda *_: QTimer.singleShot(0, lambda: self.show_board(self.engine.board))
@@ -226,7 +231,7 @@ class Dashboard(QWidget):
         clear_btn.clicked.connect(engine.clear_queue)
         self.queue_card, layout = card_with_header("Queue", clear_btn)
         self.queue_table = make_table(QUEUE_COLUMNS, QUEUE_STAGE_COLUMN)
-        self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.queue_table.itemSelectionChanged.connect(self.queue_selected)
         layout.addWidget(self.queue_table)
 
         self.split = QSplitter(Qt.Orientation.Horizontal)
@@ -263,13 +268,23 @@ class Dashboard(QWidget):
         layout.addWidget(self.log_view)
         self.show_log(False)
 
-        layout = QVBoxLayout(self)
+        self.main_page = QWidget()
+        layout = QVBoxLayout(self.main_page)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
         layout.addLayout(top)
         layout.addWidget(now_card)
         layout.addWidget(self.split, 1)
         layout.addWidget(log_card)
+
+        # the settings take the whole window, Back brings the dashboard back
+        self.settings_page = SettingsPage(engine, self.close_settings)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.main_page)
+        self.pages.addWidget(self.settings_page)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.pages)
 
         self.timer = QTimer(self)
         self.timer.setInterval(REFRESH_MS)
@@ -295,6 +310,8 @@ class Dashboard(QWidget):
             self.show_queue(data)
         elif kind in ("now_playing", "fetching"):
             self.refresh()
+        elif kind == "muted":
+            self.show_volume(self.volume.value())
 
     def show_station(self):
         stn = self.picker.stations.get(self.engine.stn_code)
@@ -310,9 +327,9 @@ class Dashboard(QWidget):
         table = self.board_table
         if table.state() == QAbstractItemView.State.EditingState:
             return  # a platform is being typed, closeEditor redraws after
-        selected = self.selected_train()
         now = datetime.datetime.now()
         self.filling = True
+        self.selecting = True  # select_train puts the selection back after
         self.board_rows = rows
         self.play_buttons = {}
         table.setRowCount(len(rows))
@@ -347,12 +364,7 @@ class Dashboard(QWidget):
                 table.removeCellWidget(i, PLAY_COLUMN)  # nothing to announce
         self.filling = False
         self.refresh_play_buttons()
-        # the table is redrawn on every fetch, keep the same train selected
-        numbers = [row["no"] for row in rows]
-        if selected in numbers:
-            table.selectRow(numbers.index(selected))
-        else:
-            table.clearSelection()
+        self.select_train(self.selected_no)  # redrawn on every fetch, same train
 
     def play_button(self, train_no: str) -> QToolButton:
         btn = QToolButton(objectName="play")
@@ -362,6 +374,7 @@ class Dashboard(QWidget):
         return btn
 
     def show_queue(self, entries: list[dict]):
+        self.selecting = True  # select_train puts the selection back after
         self.queue_rows = entries
         self.queue_table.setRowCount(len(entries))
         for i, entry in enumerate(entries):
@@ -376,6 +389,7 @@ class Dashboard(QWidget):
             ]
             for col, item in enumerate(values):
                 self.queue_table.setItem(i, col, item)
+        self.select_train(self.selected_no)
         self.queue_btn.setText(f"Queue ({len(entries)})")
         self.refresh_queue_times()
 
@@ -493,13 +507,16 @@ class Dashboard(QWidget):
 
     def show_volume(self, value: int):
         self.volume_label.setText(f"{value}")
-        found = icon("muted" if value == 0 else "volume")
-        if found.isNull():
-            self.volume_icon.setText("Volume")
+        self.mute_btn.setText("")
+        if player.muted or value == 0:
+            set_icon(self.mute_btn, "muted", "Unmute")
         else:
-            self.volume_icon.setPixmap(found.pixmap(ICON_SIZE))
+            set_icon(self.mute_btn, "volume", "Mute")
+        self.mute_btn.setToolTip("Unmute" if player.muted else "Mute")
 
     def volume_moved(self, value: int):
+        if player.muted:
+            self.engine.set_muted(False)  # moving the slider is meant to be heard
         self.show_volume(value)
         # every change restarts the sound, so while dragging wait for the release
         if not self.volume.isSliderDown():
@@ -508,11 +525,47 @@ class Dashboard(QWidget):
     def apply_volume(self):
         self.engine.set_volume(self.volume.value())
 
-    def selected_train(self) -> str | None:
+    def board_selected(self):
+        if self.selecting:
+            return
         rows = self.board_table.selectionModel().selectedRows()
-        if not rows or rows[0].row() >= len(self.board_rows):
-            return None
-        return self.board_rows[rows[0].row()]["no"]
+        if rows and rows[0].row() < len(self.board_rows):
+            self.select_train(self.board_rows[rows[0].row()]["no"])
+        else:
+            self.select_train(None)
+
+    def queue_selected(self):
+        if self.selecting:
+            return
+        rows = self.queue_table.selectionModel().selectedRows()
+        if rows and rows[0].row() < len(self.queue_rows):
+            self.select_train(self.queue_rows[rows[0].row()]["train_no"])
+        else:
+            self.select_train(None)
+
+    def select_train(self, train_no: str | None):
+        # the train's row on the board and every queue entry of it, a train
+        # gone from both drops the selection
+        self.selecting = True
+        self.board_table.clearSelection()
+        self.queue_table.clearSelection()
+        found = False
+        for i, row in enumerate(self.board_rows):
+            if row["no"] == train_no:
+                self.board_table.selectRow(i)
+                found = True
+        # selectRow on a single selection table would drop the others
+        rows = (
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows
+        )
+        for i, entry in enumerate(self.queue_rows):
+            if entry["train_no"] == train_no:
+                index = self.queue_table.model().index(i, 0)
+                self.queue_table.selectionModel().select(index, rows)
+                found = True
+        self.selected_no = train_no if found else None
+        self.selecting = False
 
     def play_clicked(self, train_no: str):
         playing = self.engine.now_playing
@@ -532,8 +585,11 @@ class Dashboard(QWidget):
         self.engine.set_pf(self.board_rows[item.row()]["no"], item.text())
 
     def open_settings(self):
-        self.settings_dialog = SettingsDialog(self, self.engine)
-        self.settings_dialog.open()  # a sheet, doesn't block the loop like exec()
+        self.settings_page.load()
+        self.pages.setCurrentWidget(self.settings_page)
+
+    def close_settings(self):
+        self.pages.setCurrentWidget(self.main_page)
 
     def change_station(self):
         self.picker.show()

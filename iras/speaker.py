@@ -11,7 +11,11 @@ os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
 
 import google.cloud.texttospeech as tts  # noqa: E402
 
-from . import ROOT
+from . import DATA
+
+# the key file, next to settings.json, never inside a built app where anyone
+# with a copy could read it
+KEY_FILE = DATA / "gen-lang-client.json"
 
 
 def get_service_account_info() -> dict:
@@ -21,15 +25,18 @@ def get_service_account_info() -> dict:
 
 
 def get_service_account_info_path() -> dict:
-    with open(ROOT / "gen-lang-client.json", "r") as f:
+    with open(KEY_FILE, "r") as f:
         return json.load(f)
 
 
 def get_speech_client() -> tts.TextToSpeechClient:
+    # the environment's key wins, so a key can be given without a file
+    if "GEN_LANG_JSON_KEY" in os.environ:
+        info = get_service_account_info()
+    else:
+        info = get_service_account_info_path()
     tts_client: tts.TextToSpeechClient = (
-        tts.TextToSpeechClient.from_service_account_info(
-            get_service_account_info_path()
-        )
+        tts.TextToSpeechClient.from_service_account_info(info)
     )
     return tts_client
 

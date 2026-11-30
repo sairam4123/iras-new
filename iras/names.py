@@ -1,9 +1,9 @@
 import heapq
 import json
 
-from . import ROOT
+from . import DATA, ROOT
 
-STATION_FILE = ROOT / "stations.json"
+STATION_FILE = DATA / "stations.json"  # grows as schedules are fetched
 STATIONS_GEO_PATH = ROOT / "dataset" / "station" / "stations_geo.json"
 NSG_DATA_PATH = ROOT / "dataset" / "station" / "nsg_data.json"
 

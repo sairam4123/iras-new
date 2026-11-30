@@ -5,6 +5,7 @@ from typing import Awaitable, Callable, Mapping, cast
 import aiohttp
 from aiohttp import ClientResponse as Response
 import bs4
+from yarl import URL
 from .constants import (
     API_VERSION,
     BASE_API,
@@ -40,9 +41,10 @@ class ETrainAPIAsync:
             self._phpcookie = phpcookie
         self.session = aiohttp.ClientSession()
         self.session.headers.update(COMMON_HEADERS)
-        self.session.cookie_jar.update_cookies(
-            cast(Mapping[str, Morsel[str]], {"PHPSESSID": (self._phpcookie)})
-        )
+        if self._phpcookie:
+            self.session.cookie_jar.update_cookies(
+                cast(Mapping[str, Morsel[str]], {"PHPSESSID": self._phpcookie})
+            )
         self.captcha_handler = captcha_resolver
         self.parser = ETrainParser()
         self.debug = debug
@@ -69,36 +71,27 @@ class ETrainAPIAsync:
             if self.debug:
                 print("DEBUG: Response", res.status, res.url)
             self._increment_request_info(query)
-            try:
-                json: dict = await res.json(content_type="text/html")
-            except (ValueError, Exception) as e:
-                raise e
-            else:
-                if "captcha" in json.get("sscript", {}):
-                    curr_cookie = res.cookies.get("PHPSESSID")  # get new token
-                    if not curr_cookie:
-                        raise ETrainAPIError("failed to get new session token")
-                    if not await self._update_cookie(curr_cookie):
-                        raise ETrainAPIError("failed to update cookie")
-                    if not await self.authenticate(json):
-                        raise ETrainAPIError("failed to authenticate")
-                    return await self._request(path, query, form_data)
+            json: dict = await res.json(content_type="text/html")
 
-                if "error" in json:
-                    raise ETrainAPIError(json["error"])
+        # the cookie jar takes the PHPSESSID etrain.info sets with a captcha by
+        # itself, the captcha is solved for that session
+        if "captcha" in json.get("sscript", ""):
+            if query.get("q") == "captcha":
+                return json  # a wrong answer, authenticate shows the next one
+            if not await self.authenticate(json):
+                raise ETrainAPIError("failed to authenticate")
+            return await self._request(path, query, form_data)
 
-            return json
+        if "error" in json:
+            raise ETrainAPIError(json["error"])
+        if query.get("q") != "captcha":
+            # it got through, so this session is worth keeping for next time
+            self._phpcookie = self.session_cookie() or self._phpcookie
+        return json
 
-    async def _update_cookie(self, _curr_cookie: Morsel[str]):
-        if _curr_cookie != self._phpcookie:
-            self._phpcookie = _curr_cookie.coded_value
-            self.session.cookie_jar.update_cookies(
-                cast(Mapping[str, Morsel[str]], {"PHPSESSID": self._phpcookie})
-            )
-            if self.debug:
-                print("DEBUG: Setting new session token and authenticating...")
-            return True
-        return False
+    def session_cookie(self) -> str | None:
+        cookie = self.session.cookie_jar.filter_cookies(URL(BASE_URL)).get("PHPSESSID")
+        return cookie.value if cookie else None
 
     async def authenticate(self, json_resp):
         code = json_resp.get("sscript")
@@ -154,8 +147,9 @@ class ETrainAPIAsync:
             {"q": "captcha"},
             form_data={"ctext": "", "captcha-code": key, "captcha-text": decoded_hash},
         )
-
-        return new_json_resp["data"] == "1"
+        if "captcha" in new_json_resp.get("sscript", ""):
+            return await self.authenticate(new_json_resp)  # wrong, here's the next one
+        return new_json_resp.get("data") == "1"
 
     async def get_live_station(
         self,

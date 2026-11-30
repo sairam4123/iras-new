@@ -2,12 +2,12 @@ import copy
 import json
 import re
 
-from . import ROOT, build, player, vox
+from . import DATA, build, player, vox
 from .stages import COACH_POS_STAGES, STAGES
 
 # what the settings page and the console change is saved here, only what's
 # different from the defaults, which stay where each value lives
-SETTINGS_FILE = ROOT / "settings.json"
+SETTINGS_FILE = DATA / "settings.json"
 
 FETCH_EVERY = 70  # seconds between fetches, 1 minute 10 seconds
 

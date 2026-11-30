@@ -7,11 +7,9 @@ from etrainlib._async import ETrainAPIAsync
 from etrainlib.constants import ETrainArrivalDepartureConfig
 
 from . import build, names, player, settings, timing, vox
-from .build import TYPE_NAMES, TYPES
-from .stages import STAGES
+from .build import TYPE_NAMES
+from .stages import COACH_POS_STAGES, STAGES
 
-FETCH_EVERY = 70  # seconds between fetches, 1 minute 10 seconds
-COACH_POS_STAGES = {TYPES["arrival"], TYPES["departure"]}
 # the whole board, which trains to leave out is up to settings.IGNORED_TRAINS
 BOARD_CONFIG = ETrainArrivalDepartureConfig(
     exclude_memu=False,
@@ -22,11 +20,20 @@ BOARD_CONFIG = ETrainArrivalDepartureConfig(
 )
 
 
+def aged_priority(entry: dict, now: datetime.datetime) -> int:
+    # one level up for every `age` seconds it's been due and not played, never
+    # past 1, 0 is for play now
+    waited = (now - entry["next_play"]).total_seconds()
+    if not entry["age"] or waited <= 0 or entry["priority"] <= 1:
+        return entry["priority"]
+    return max(1, entry["priority"] - int(waited // entry["age"]))
+
+
 class Engine:
     # fetches trains, builds their announcements and plays them, frontends
     # (console, Qt) send commands in and listen to events coming out:
     # "log" (str), "trains" (dict), "board" (list), "queue" (list),
-    # "now_playing" (entry or None), "fetching" (bool)
+    # "now_playing" (entry or None), "fetching" (bool), "muted" (bool)
 
     def __init__(self, stn_code: str, stn_name: str, captcha_resolver):
         self.stn_code = stn_code
@@ -39,6 +46,7 @@ class Engine:
         self.pf_overrides: dict[str, str] = {}  # train no -> platform set by hand
         self.queue: dict[str, dict] = {}  # key -> entry, one per train
         self.via_codes: dict[str, list[str]] = {}  # train no -> via station codes
+        self.coach_pos_hints: dict[str, list[str]] = {}  # train no -> coach positions
         self.logs = collections.deque(maxlen=200)
         self.paused = False
         self.now_playing: dict | None = None
@@ -47,6 +55,7 @@ class Engine:
         self.fetching = False
         self.next_fetch: datetime.datetime | None = None  # None until the first fetch
         self.fetch_wake = asyncio.Event()
+        self.rebuilding: asyncio.Task | None = None
         settings.load()
 
     # events out
@@ -64,7 +73,11 @@ class Engine:
         self.emit("log", line)
 
     def queue_list(self) -> list[dict]:
-        return sorted(self.queue.values(), key=lambda e: (e["priority"], e["time"]))
+        # in the order they'd play if all were due now
+        now = datetime.datetime.now()
+        return sorted(
+            self.queue.values(), key=lambda e: (aged_priority(e, now), e["time"])
+        )
 
     # commands in
 
@@ -83,7 +96,14 @@ class Engine:
         player.resume()
 
     def set_volume(self, percent: int):
+        if player.muted:
+            self.set_muted(False)  # a new volume is meant to be heard
         player.set_volume(percent)
+        settings.save()  # remembered for the next run
+
+    def set_muted(self, on: bool):
+        player.set_muted(on)  # not saved, every run starts with sound
+        self.emit("muted", on)
 
     def clear_queue(self):
         self.queue.clear()
@@ -108,6 +128,7 @@ class Engine:
             "plays_left": 1,
             "gap": 0,
             "repeat": None,
+            "age": None,
             "next_play": datetime.datetime.now(),
         }
         playing = self.now_playing["key"] if self.now_playing else None
@@ -132,11 +153,56 @@ class Engine:
         self.fetch_now()  # announced with the new platform
 
     def set_ignored(self, words: dict[str, bool]):
-        settings.IGNORED_TRAINS.clear()
-        settings.IGNORED_TRAINS.update(words)
+        self.apply_settings({"ignored_trains": words})
+
+    def apply_settings(self, values: dict):
+        # stage changes are for entries queued from now on, the queue keeps its own
+        old = settings.current()
+        settings.apply(values)
         settings.save()
-        self.log("Ignored trains changed")
-        self.fetch_now()
+        changed = settings.changed(old, settings.current())
+        if not changed:
+            return
+        self.log(f"Settings changed: {', '.join(changed)}")
+        if "ignored_trains" in changed or "fetch_every" in changed:
+            self.fetch_now()  # and the next one is fetch_every after it
+        if any(key in changed for key in settings.AUDIO_KEYS):
+            if self.rebuilding:
+                self.rebuilding.cancel()  # starts over with the newest settings
+            self.rebuilding = asyncio.create_task(self.rebuild_audio())
+
+    async def rebuild_audio(self):
+        # from what each train was last built with, nothing is fetched again
+        trains = list(self.trains.values())
+        self.log(f"Rebuilding audio for {len(trains)} trains…")
+        for train in trains:
+            train_no = train["no"]
+            try:
+                ann_file = await build.build_announcement(
+                    train_no, train["name"], train["stage"], train["info"]
+                )
+                coach_pos_file = None
+                if train["coach_pos"]:
+                    coach_pos_file = await build.build_coach_pos(
+                        train_no, train["name"], train["coach_pos"]
+                    )
+            except Exception as e:
+                self.log(f"{train_no}: rebuild failed: {e}")
+                traceback.print_exc()
+                continue
+            if self.trains.get(train_no) is not train:
+                continue  # a fetch rebuilt or dropped it meanwhile
+            train["ann_file"] = ann_file
+            stage = TYPE_NAMES[train["stage"]]
+            for entry in self.queue.values():
+                if entry["train_no"] != train_no:
+                    continue
+                if entry["stage"] == "coach_pos" and coach_pos_file:
+                    entry["ann_file"] = coach_pos_file
+                elif entry["stage"] == stage:
+                    entry["ann_file"] = ann_file
+        self.rebuilding = None
+        self.log("Audio rebuilt")
 
     def set_station(self, stn_code: str, stn_name: str):
         self.stn_code = stn_code
@@ -147,6 +213,10 @@ class Engine:
         self.live.clear()
         self.pf_overrides.clear()
         self.via_codes.clear()  # via stations depend on where we are
+        self.coach_pos_hints.clear()
+        if self.rebuilding:
+            self.rebuilding.cancel()  # those trains are gone
+            self.rebuilding = None
         player.stop()
         self.log(f"Station changed to {stn_name} ({stn_code})")
         self.emit("trains", self.trains)
@@ -171,11 +241,11 @@ class Engine:
                 traceback.print_exc()
             self.fetching = False
             self.next_fetch = datetime.datetime.now() + datetime.timedelta(
-                seconds=FETCH_EVERY
+                seconds=settings.FETCH_EVERY
             )
             self.emit("fetching", False)
             try:
-                await asyncio.wait_for(self.fetch_wake.wait(), FETCH_EVERY)
+                await asyncio.wait_for(self.fetch_wake.wait(), settings.FETCH_EVERY)
             except TimeoutError:
                 pass
 
@@ -267,6 +337,7 @@ class Engine:
             train_no, train["train_name"], ann_type, train_info["train"]
         )
         priority_time = timing.choose_priority_time(train, now)
+        same_stage = old and old["stage"] == ann_type
         self.trains[train_no] = {
             "no": train_no,
             "name": train["train_name"],
@@ -275,9 +346,11 @@ class Engine:
             "time": priority_time,
             "ann_file": ann_file,
             "details": details,
+            "info": train_info["train"],  # what it was built with, for rebuilds
+            "coach_pos": self.coach_pos_hints.get(train_no),  # fetched hints
         }
 
-        if old and old["stage"] == ann_type:
+        if same_stage:
             # same stage, but the platform or time moved, later plays say the new one
             if train_no in self.queue:
                 self.queue[train_no]["ann_file"] = ann_file
@@ -289,16 +362,15 @@ class Engine:
         self.add_to_queue(
             train_no, train_no, train["train_name"], TYPE_NAMES[ann_type], ann_file
         )
-        if ann_type in COACH_POS_STAGES:
+        if TYPE_NAMES[ann_type] in COACH_POS_STAGES:
             try:
-                coach_pos_file = await build.coach_pos_main(
-                    train_no,
-                    train["train_name"],
-                    captcha_resolver=self.captcha_resolver,
-                )
+                coach_pos_file = await self.coach_pos_file(etrain, train)
             except Exception as e:
                 self.log(f"{train_no}: coach position failed: {e}")
                 return
+            if self.trains.get(train_no, {}).get("stage") == ann_type:
+                self.trains[train_no]["coach_pos"] = self.coach_pos_hints[train_no]
+            # same key, so each of these stages plays it again instead of adding one
             self.add_to_queue(
                 f"{train_no}_coach_pos",
                 train_no,
@@ -320,8 +392,24 @@ class Engine:
             self.via_codes[train_no] = names.build_via_stations(schedule, self.stn_code)
         return [names.spoken_station(code) for code in self.via_codes[train_no]]
 
+    async def coach_pos_file(self, etrain, train):
+        # the coaches don't change while it's here, so they're fetched once and
+        # the audio built once, a stage after the first reuses the queued file
+        train_no = train["train_no"]
+        queued = self.queue.get(f"{train_no}_coach_pos")
+        if queued and train_no in self.coach_pos_hints:
+            return queued["ann_file"]
+        if train_no not in self.coach_pos_hints:
+            self.coach_pos_hints[train_no] = await build.fetch_coach_pos(
+                etrain, train_no, train["train_name"]
+            )
+        return await build.build_coach_pos(
+            train_no, train["train_name"], self.coach_pos_hints[train_no]
+        )
+
     def drop_train(self, train_no: str):
         self.trains.pop(train_no, None)
+        self.coach_pos_hints.pop(train_no, None)
         for key in [key for key, e in self.queue.items() if e["train_no"] == train_no]:
             del self.queue[key]
         self.log(f"{train_no}: nothing more to announce")
@@ -342,6 +430,7 @@ class Engine:
             "plays_left": settings["plays"],
             "gap": settings["gap"],
             "repeat": settings["repeat"],
+            "age": settings.get("age"),
             "next_play": datetime.datetime.now(),
         }
         self.emit("queue", self.queue_list())
@@ -354,7 +443,7 @@ class Engine:
         ready = [e for e in self.queue.values() if e["next_play"] <= now]
         if not ready:
             return None
-        return min(ready, key=lambda e: (e["priority"], e["time"]))
+        return min(ready, key=lambda e: (aged_priority(e, now), e["time"]))
 
     def played(self, entry: dict):
         if self.queue.get(entry["key"]) is not entry:

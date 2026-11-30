@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 CAPTCHA_WIDTH = 320  # px, etrain.info's image is tiny, scaled up so it's readable
-KEY_COLUMNS = 3  # etrain.info gives 9 keys, a 3x3 grid
+KEY_COLUMNS = 5  # etrain.info gives 15 keys, 3 rows of 5
 
 
 async def ask_captcha(parent: QWidget, keys: list[str], error: str, file: str) -> str:

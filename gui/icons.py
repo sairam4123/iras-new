@@ -16,8 +16,12 @@ ICONS = {
     "station": ("mappin.and.ellipse", QIcon.ThemeIcon.GoHome),
     "add": ("plus", QIcon.ThemeIcon.ListAdd),
     "remove": ("minus", QIcon.ThemeIcon.ListRemove),
+    "back": ("chevron.left", QIcon.ThemeIcon.GoPrevious),
+    "up": ("chevron.up", QIcon.ThemeIcon.GoUp),
+    "down": ("chevron.down", QIcon.ThemeIcon.GoDown),
     "open": ("chevron.down", QIcon.ThemeIcon.GoDown),
     "closed": ("chevron.right", QIcon.ThemeIcon.GoNext),
+    "info": ("info.circle", QIcon.ThemeIcon.DialogInformation),
 }
 
 

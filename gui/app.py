@@ -1,9 +1,11 @@
 import asyncio
+import traceback
 
 import qasync
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from iras import build, player
+from iras import ROOT, build, player
 from iras.engine import Engine
 
 from .captcha import ask_captcha
@@ -11,10 +13,13 @@ from .dashboard import Dashboard
 from .map_picker import MapPicker
 from .stations import load_map_layers, load_stations
 
+ICON_FILE = ROOT / "assets" / "icon.png"  # the train from assets/logo.png
+
 
 async def main():
     app = QApplication.instance()
     app.setApplicationName("IRAS")
+    app.setWindowIcon(QIcon(str(ICON_FILE)))  # every window and the Dock
     # main ends on its own once the last window closes, Qt quitting the loop
     # first would cut it short
     app.setQuitOnLastWindowClosed(False)
@@ -60,7 +65,12 @@ async def main():
 
     if not loading.done():
         engine.log("Loading voices")
-    await loading
+    try:
+        await loading
+    except Exception as e:
+        # the board still works, the window says why nothing is spoken
+        engine.log(f"Loading voices failed, is FFmpeg installed? {e}")
+        traceback.print_exc()
     run = asyncio.create_task(engine.run())
     try:
         await closing

@@ -10,11 +10,11 @@ import climage
 from fuzzywuzzy import process
 
 from autocomplete import autocomplete, read_key, terminal_keys
-from iras import ROOT, build, player, settings, timing
-from iras.engine import Engine
-from iras.stages import STAGE_LABELS
+from iras import DATA, build, player, settings, timing, vox
+from iras.engine import Engine, aged_priority
+from iras.stages import STAGE_LABELS, STAGES
 
-STATIONS_FILE = ROOT / "stations.json"
+STATIONS_FILE = DATA / "stations.json"
 PROMPT = "iras> "
 CAPTCHA_PROMPT = "captcha> "
 STATUS_EVERY = 0.5  # seconds between status line redraws
@@ -38,11 +38,19 @@ HELP = """Commands:
   pause / resume      hold and continue playback
   fetch               fetch trains now
   clear               empty the queue
-  vol [0-100]         show or set the volume
+  vol [0-100]         show or set the volume, setting it unmutes
+  mute                switch the sound off, again to switch it back on
   announce <train>    play a train now, what was playing goes again after
   pf <train> [pf]     set a train's platform, leave it out to clear
   ignore [word]       list ignored train words, or switch one on/off
   ignore remove <w>   forget an ignored word
+  settings            every setting and its value
+  set <name> <value>  change a setting and save it, names as settings lists them:
+                        set fetch_every 60, set languages ta,en, set speed 1.2
+                        set stage.arrival.plays 3, set stage.departure.repeat never
+                        set stage.departure.age 600
+                        set coach_pos arrival,departure, set chime.train.gain 4
+  defaults            every setting back to its default (the volume stays)
   log [n]             last n log lines (20)
   station <name>      switch station, name or code
   help                this
@@ -166,7 +174,7 @@ def status_text(engine: Engine) -> tuple[str, str]:
     # fixed columns, the meter takes the spare width and VOL sits at the edge:
     # PLAYING  12635  MS TPJ EXP          SHORTLY    PF 4   [=====-----]  0:06/0:12   VOL 80
     width = shutil.get_terminal_size().columns - 1
-    vol = f"{'VOL ' + str(player.volume):>7}"
+    vol = f"{'MUTED' if player.muted else 'VOL ' + str(player.volume):>7}"
 
     entry = engine.now_playing
     if entry:
@@ -307,6 +315,86 @@ def ignore_command(engine: Engine, arg: str):
     show_ignored()
 
 
+def show_settings():
+    values = settings.current()
+    print(f"fetch_every       {values['fetch_every']} s")
+    print(f"languages         {','.join(values['languages'])}")
+    print(f"lang_gap          {values['lang_gap']} ms")
+    print(f"speed             {values['speed']}")
+    print(f"coach_pos         {','.join(values['coach_pos_stages']) or 'none'}")
+    for kind, (file, times, gain) in values["intros"].items():
+        print(f"chime.{kind:<11} file {file}, times {times}, gain {gain} dB")
+    print(f"{'stage':<24}priority  plays  gap  repeat  age")
+    for name, stage in values["stages"].items():
+        print(
+            f"  {name:<22}{stage['priority']:>8}  {stage['plays']:>5}  "
+            f"{stage['gap']:>3}  {stage['repeat'] or 'never':>6}  "
+            f"{stage.get('age') or 'never'}"
+        )
+    print(f"chime files: {', '.join(build.intro_sound_files())}")
+    show_ignored()
+
+
+def set_value(values: dict, name: str, text: str):
+    # changes values in place, ValueError says what's wrong
+    parts = name.split(".")
+    if name in ("fetch_every", "lang_gap"):
+        value = int(text)
+        if value < (10 if name == "fetch_every" else 0):
+            raise ValueError(f"{name} is too small")
+        values[name] = value
+    elif name == "speed":
+        value = float(text)
+        if not 1 <= value <= 2:
+            raise ValueError("speed goes from 1 to 2")
+        values[name] = value
+    elif name == "languages":
+        langs = [lang.strip() for lang in text.split(",") if lang.strip()]
+        if not langs or any(lang not in vox.LANGS for lang in langs):
+            raise ValueError(f"languages are some of {','.join(vox.LANGS)}")
+        values[name] = langs
+    elif name == "coach_pos":
+        names = [stage.strip() for stage in text.split(",") if stage.strip()]
+        if any(stage not in STAGES or stage == "coach_pos" for stage in names):
+            raise ValueError("coach_pos takes stage names, see settings")
+        values["coach_pos_stages"] = names
+    elif len(parts) == 3 and parts[0] == "stage":
+        _, stage, field = parts
+        fields = ("priority", "plays", "gap", "repeat", "age")
+        if stage not in values["stages"] or field not in fields:
+            raise ValueError("stage.<name>.<priority|plays|gap|repeat|age>")
+        if field in ("repeat", "age") and text in ("never", "none", "0"):
+            values["stages"][stage][field] = None
+        else:
+            values["stages"][stage][field] = int(text)
+    elif len(parts) == 3 and parts[0] == "chime":
+        _, kind, field = parts
+        if kind not in values["intros"] or field not in ("file", "times", "gain"):
+            raise ValueError("chime.<train|coach_pos>.<file|times|gain>")
+        if field == "file":
+            if text not in build.intro_sound_files():
+                raise ValueError(f"no chime called {text}, see settings")
+            values["intros"][kind][0] = text
+        else:
+            values["intros"][kind][1 if field == "times" else 2] = int(text)
+    else:
+        raise ValueError(f"no setting called {name}, see settings")
+
+
+def set_command(engine: Engine, arg: str):
+    name, _, text = arg.partition(" ")
+    if not text.strip():
+        print("Usage: set <name> <value>, see settings for the names")
+        return
+    values = settings.current()
+    try:
+        set_value(values, name, text.strip())
+    except ValueError as e:
+        print(f"Can't set {name}: {e}")
+        return
+    engine.apply_settings(values)
+
+
 def show_queue(engine: Engine):
     if not engine.queue:
         print("Queue is empty.")
@@ -315,9 +403,13 @@ def show_queue(engine: Engine):
     for entry in engine.queue_list():
         wait = max(0, int((entry["next_play"] - now).total_seconds()))
         repeat = f", again every {entry['repeat']} s" if entry["repeat"] else ""
+        priority = f"priority {entry['priority']}"
+        aged = aged_priority(entry, now)
+        if aged != entry["priority"]:
+            priority = f"priority {aged} ({entry['priority']})"  # waited, moved up
         print(
             f"{entry['train_no']:>6}  {entry['name']:<32} {entry['stage']:<22}"
-            f" {entry['plays_left']} left, next in {wait} s{repeat}"
+            f" {priority}, {entry['plays_left']} left, next in {wait} s{repeat}"
         )
 
 
@@ -348,6 +440,9 @@ def run_command(engine: Engine, cmd: str, arg: str):
                 return
             engine.set_volume(int(arg))
         print(f"Volume: {player.volume}%")
+    elif cmd == "mute":
+        engine.set_muted(not player.muted)
+        print("Muted." if player.muted else f"Unmuted, volume: {player.volume}%")
     elif cmd == "announce":
         if not engine.announce(arg):
             print(f"No announcement for train {arg}, see trains.")
@@ -359,6 +454,13 @@ def run_command(engine: Engine, cmd: str, arg: str):
         engine.set_pf(train_no, pf)
     elif cmd == "ignore":
         ignore_command(engine, arg)
+    elif cmd == "settings":
+        show_settings()
+    elif cmd == "set":
+        set_command(engine, arg)
+    elif cmd == "defaults":
+        engine.apply_settings(settings.DEFAULTS | {"volume": player.volume})
+        print("Settings back to the defaults.")
     elif cmd == "log":
         n = int(arg) if arg.isdigit() else 20
         print("\n".join(list(engine.logs)[-n:]))

@@ -12,14 +12,14 @@ from pydub.effects import speedup
 
 import re
 
-from . import ROOT
+from . import DATA
 from .speaker import t2s
 
 ANN_HINT_REGEX = re.compile(r"\{cache\[(\w+)\]\}")
 TRAIN_HINT_REGEX = re.compile(r"\{train\[(\w+)\]\}")
 
-CACHE_FOLDER = ROOT / "anns" / "cache"
-FINAL_FOLDER = ROOT / "anns" / "final"  # every stitched announcement, per language
+CACHE_FOLDER = DATA / "anns" / "cache"
+FINAL_FOLDER = DATA / "anns" / "final"  # every stitched announcement, per language
 
 LANGS = ["en", "hi", "ta"]
 SPEED = 1.1  # every announcement is sped up by this, 1 = as spoken

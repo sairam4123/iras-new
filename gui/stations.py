@@ -2,9 +2,9 @@ import json
 
 from fuzzywuzzy import fuzz, process
 
-from iras import ROOT
+from iras import DATA, ROOT
 
-STATIONS_FILE = ROOT / "stations.json"
+STATIONS_FILE = DATA / "stations.json"
 GEO_FILE = ROOT / "dataset" / "station" / "stations_geo.json"
 MAP_LAYER_FILES = {
     "outline": ROOT / "dataset" / "station" / "india_outline.json",

@@ -4,10 +4,7 @@ from typing import Any
 
 import pydub
 
-from etrainlib import async_default_captcha_resolver
-from etrainlib._async import ETrainAPIAsync
-
-from . import ROOT, names, vox
+from . import DATA, ROOT, names, vox
 from .templates import (
     arrival,
     arrival_middle,
@@ -38,7 +35,7 @@ TYPE_NAMES = {ann_type: name for name, ann_type in TYPES.items()}
 
 LANGUAGES = ["ta", "hi", "en"]  # spoken in this order
 LANG_GAP = 500  # ms of silence after each language
-ANNOUNCEMENTS_PATH = ROOT / "anns" / "trains"
+ANNOUNCEMENTS_PATH = DATA / "anns" / "trains"
 INTRO_SOUNDS_FOLDER = ROOT / "announcers" / "sounds"
 
 # chime played before each kind of announcement, (file, times, gain in dB)
@@ -91,13 +88,10 @@ def match_type(ann_type: int, lang: str) -> list[str]:
     return ann_types_text.get(ann_type, no_info).get(lang, [])
 
 
-async def fetch_coach_pos(
-    train_no: str, train_name: str, captcha_resolver=async_default_captcha_resolver
-) -> list[str]:
-    async with ETrainAPIAsync(captcha_resolver=captcha_resolver) as etrain:
-        positions = await etrain.get_coach_positions(
-            train_no, train_name.replace(" ", "-")
-        )
+async def fetch_coach_pos(etrain, train_no: str, train_name: str) -> list[str]:
+    # the caller's session, a new one would start from auth.cache and could be
+    # asked for a captcha the caller's session has just solved
+    positions = await etrain.get_coach_positions(train_no, train_name.replace(" ", "-"))
     if not positions:
         raise ValueError(f"no coach positions for {train_no}")
 

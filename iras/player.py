@@ -6,6 +6,7 @@ import pydub
 from pydub.playback import _play_with_simpleaudio
 
 volume = 100  # percent, 100 is the file as it is
+muted = False  # silent, the volume is kept for unmuting
 
 # filled while something plays
 current: pydub.AudioSegment | None = None
@@ -17,7 +18,7 @@ stopped = False
 
 
 def gain_db() -> float:
-    if volume <= 0:
+    if muted or volume <= 0:
         return -120  # silent
     return 20 * math.log10(volume / 100)
 
@@ -85,12 +86,23 @@ def stop():
         play_obj.stop()
 
 
-def set_volume(percent: int):
-    global volume
-    volume = max(0, min(percent, 100))
+def restart():
+    # what's playing starts again from where it was, with the new gain
     if current is None or paused:
-        return  # paused audio picks the volume up on resume
+        return  # paused audio picks the gain up on resume
     from_ms = position()
     if play_obj:
         play_obj.stop()
     start(from_ms)
+
+
+def set_volume(percent: int):
+    global volume
+    volume = max(0, min(percent, 100))
+    restart()
+
+
+def set_muted(on: bool):
+    global muted
+    muted = on
+    restart()

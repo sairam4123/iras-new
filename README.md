@@ -1,8 +1,19 @@
+<p align="center">
+  <img src="assets/logo.png" alt="IRAS, Intelligent Railways Announcement System" width="320">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-SFL-E8730C" alt="License: SFL"></a>
+  <img src="https://img.shields.io/badge/uv-managed-DE5FE9?logo=uv&logoColor=white" alt="Managed with uv">
+  <img src="https://img.shields.io/badge/Qt-PySide6-41CD52?logo=qt&logoColor=white" alt="Qt: PySide6">
+</p>
+
 # IRAS-New
 
-IRAS-New is an automated train announcement system modelled on the announcements heard at Indian Railways stations. It monitors live arrivals and departures at a selected station and plays announcements in Tamil, Hindi, and English through local speakers, following the conventions described in RDSO (Research Design and Standards Organization) documentation.
+IRAS (Intelligent Railways Announcement System) is an automated train announcement system modelled on the announcements heard at Indian Railways stations. It monitors live arrivals and departures at a selected station and plays announcements in Tamil, Hindi, and English through local speakers, following the conventions described in RDSO (Research Design and Standards Organization) documentation.
 
-It is the successor to the [Indian\_Railways\_Announcement\_System](https://github.com/sairam4123/Indian_Railways_Announcement_System), built 5 years ago, which itself grew out of an earlier personal project.
+It is the successor to the [Indian\_Railways\_Announcement\_System](https://github.com/sairam4123/Indian_Railways_Announcement_System), first built in 2020 as the announcement system for ITS, an earlier personal train simulator project. Its development is described under [History](#history).
 
 ## Features
 
@@ -10,42 +21,115 @@ It is the successor to the [Indian\_Railways\_Announcement\_System](https://gith
 - **Multilingual announcements**: every announcement is delivered in Tamil, Hindi, and English, each following its own natural word order.
 - **Context-aware messages**: announces expected arrivals, imminent arrivals, trains on platform, and departures, based on each train's timings and whether it originates, terminates, or passes through the station.
 - **Authentic announcement content**: train numbers are read digit by digit, significant via stations are chosen using the RDSO station classification, and coach positions are announced in advance.
-- **Priority scheduling**: urgent announcements take precedence, with per-type repeat limits and cooldowns to avoid redundant repetition.
+- **Priority scheduling**: urgent announcements take precedence. Each stage of a train's approach is announced a set number of times, repeated at intervals while the stage lasts, and promoted in priority if it waits too long to play.
+- **Configurable stages**: the priority, number of plays, spacing, repeat interval, ageing, and coach position announcements of every stage can be changed without editing code.
+- **Desktop dashboard**: a Qt window showing the live board, the announcement queue, and the announcement being played, with a map for choosing the station and a page for settings.
+- **Console interface**: a command prompt offering the same functions as the dashboard, for use without a graphical environment.
 - **Phrase-level audio caching**: announcements are assembled from individually cached phrases, minimising text-to-speech requests.
-
 
 ## History
 
-This project originated as a Discord Bot designed to replicate Indian Railways announcements. Over time, after studying the detailed documentation provided by RDSO (Research Design and Standards Organization), it was expanded into a console-based application for broader use.
+**Indian Railways Announcement System (2020).** The first version, [Indian\_Railways\_Announcement\_System](https://github.com/sairam4123/Indian_Railways_Announcement_System), was developed from around May to July 2020 as the announcement system for ITS, an earlier personal train simulator project. Trains and stations were read from hand-written JSON files, and a single English message per train was machine-translated into Tamil and Hindi with Google Translate, spoken with gTTS, and played through pygame after a chime. Platforms and times were fixed placeholders rather than live data.
 
-## Dependencies
-1. FFMpeg (Download from https://www.ffmpeg.org/)
-2. A Google Cloud Text-to-Speech service account
-   - Announcement audio is synthesized with Google Cloud TTS (see `speaker.py`). Place your service account key at `gen-lang-client.json` in the project root, or provide it base64-encoded via the `GEN_LANG_JSON_KEY` environment variable.
+**IRAS-New as a Discord bot (December 2024).** IRAS-New began as a Discord bot that played announcements into a voice channel. It introduced the elements that remain at the core of the project: live station data from etrain.info through `etrainlib`, and announcements chosen from each train's real timings. Speech was generated with gTTS and eSpeak NG, and captchas were posted to the Discord channel as images.
 
-## Running the Project
+**Authentic announcements (2025).** Machine translation was replaced by hand-written Tamil and Hindi announcements (March 2025). After studying the RDSO documentation, the station classification was extracted from the RDSO publications to choose significant via stations, and speech moved to Google Cloud Text-to-Speech (October 2025).
 
-1. **Install Dependencies**:
+**Console application (2026).** Announcements were rebuilt from individually cached phrases and per-language templates that follow each language's own word order (June and July 2026). The project became a console application for use at a station rather than in Discord, with repeat limits and cooldowns governing playback, and station selection with autocomplete (August 2026).
 
-   - This project uses [uv](https://docs.astral.sh/uv/) to manage dependencies:
-     ```bash
-     uv sync
-     ```
-     If uv is not installed, see the [installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+**Shared engine and dashboard (November 2026).** The Discord bot was retired, and the announcement logic was moved into a shared engine that drives both the console and a new Qt desktop dashboard. Scheduling was redesigned around an editable stage table, and spoken station names were drawn from Wikidata.
 
-2. **Start the Project**:
+## Getting Started
+
+### Dependencies
+
+1. [FFmpeg](https://www.ffmpeg.org/), used to decode and encode audio.
+2. A Google Cloud Text-to-Speech service account. Announcement audio is synthesised with Google Cloud TTS (see `iras/speaker.py`). Provide the service account key base64-encoded in the `GEN_LANG_JSON_KEY` environment variable, or place it at `gen-lang-client.json` in the data folder (see [Building the Applications](#building-the-applications)). The environment variable takes precedence.
+3. [uv](https://docs.astral.sh/uv/), which manages the Python dependencies. If uv is not installed, see the [installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+
+### Running the Project
+
+1. **Install the Python dependencies**:
 
    ```bash
-   uv run console.py
+   uv sync
    ```
 
-3. **Select a Station**: at the `Select station:>` prompt, type a station name (e.g. `TAMBARAM`) or code (e.g. `TBM`) and press **Enter**.
+2. **Start an interface**:
 
----
+   - **Dashboard**:
+     ```bash
+     uv run python -m gui
+     ```
+     Select the station on the map, or search for it by name or code.
+   - **Console**:
+     ```bash
+     uv run console.py
+     ```
+     At the `Select station:>` prompt, type a station name (e.g. `TAMBARAM`) or code (e.g. `TBM`) and press **Enter**.
+
+### Building the Applications
+
+The dashboard and the console are packaged separately with [PyInstaller](https://pyinstaller.org/):
+
+```bash
+uv run pyinstaller app.spec       # dist/IRAS.app on macOS, dist/IRAS/ elsewhere
+uv run pyinstaller console.spec   # dist/iras-console/
+```
+
+FFmpeg is not bundled and must be installed on the machine that runs the application. An application opened from the Finder does not inherit the shell's `PATH`, so on macOS the built application also looks in the usual Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) and MacPorts (`/opt/local/bin`) locations; FFmpeg installed elsewhere must be on the system `PATH`. The text-to-speech key is not bundled either, so that it is not distributed with the application; it is supplied as described under [Dependencies](#dependencies).
+
+**Data folder.** Everything IRAS writes is kept in a data folder: the settings, the station list (which grows as train schedules are fetched), the generated announcements and their phrase cache, and the etrain.info session. When IRAS is run from source, the data folder is the project root. A built application uses a per-user folder instead, so that its data survives updates:
+
+| System | Data folder |
+| --- | --- |
+| macOS | `~/Library/Application Support/IRAS` |
+| Windows | `%APPDATA%\IRAS` |
+| Linux | `~/.local/share/IRAS` |
+
+On first launch, a built application copies its station list and phrase cache into the data folder and adds to them from then on.
+
+## Using the Dashboard
+
+The dashboard is divided into three areas:
+
+- **Now playing**: the announcement being played, with its progress, pause and skip buttons, and the volume. Selecting the speaker icon mutes and unmutes playback; moving the volume slider also unmutes it.
+- **Trains**: the live board, with each train's platform, scheduled and expected times, delay, and current announcement stage. Double-clicking a platform sets it manually; the manual platform is used in announcements until it is cleared or the train leaves the board. The play button on a row announces that train immediately.
+- **Queue**: the announcements waiting to be played, in playing order, with the number of plays left and the time until the next one. Selecting a train in either the board or the queue highlights all of its entries in both.
+
+## Using the Console
+
+The console prints log lines as they occur and keeps a status line showing the announcement being played. Commands are typed at the prompt:
+
+| Command | Action |
+| --- | --- |
+| `trains`, `queue`, `log [n]` | Show the board, the announcements waiting to be played, or the latest log lines. |
+| `pause`, `resume`, `skip` | Hold, continue, or stop the announcement being played. |
+| `vol [0-100]`, `mute` | Show or set the volume, or mute and unmute playback. |
+| `announce <train>` | Announce a train immediately. |
+| `pf <train> [pf]` | Set a train's platform manually, or clear it. |
+| `fetch`, `clear` | Fetch the board now, or empty the queue. |
+| `settings`, `set <name> <value>`, `defaults` | Show, change, or reset the settings described under [Settings](#settings). |
+| `station <name>` | Switch to another station. |
+
+Type `help` for the complete list.
+
+## Settings
+
+Settings are changed on the dashboard's settings page, or with the console's `settings`, `set`, and `defaults` commands. They are saved to `settings.json` in the data folder; only values that differ from the defaults are stored, so a changed default still takes effect for every value left untouched.
+
+| Page | Settings |
+| --- | --- |
+| **Board** | Words that exclude a train from the board (e.g. `EMU`, `MEMU`, `LOCAL`), and how often the board is fetched (70 s by default). |
+| **Announcements** | The stage table described under [Scheduling](#scheduling), and the stages that also announce coach positions. |
+| **Languages** | The spoken languages and their order, the pause between languages, and the speech speed. |
+| **Sounds** | The chime played before train and coach position announcements, how many times it is played, and its gain. |
+
+Changes to the languages, pause, speed, or chimes rebuild the audio of the announcements already queued. Explanations of each setting are available from the information icon beside each heading.
 
 ## Architecture
 
-The system is organised in three stages: train data is acquired from etrain.info, converted into multilingual announcement audio, and scheduled for playback.
+The system is organised in three stages: train data is acquired from etrain.info, converted into multilingual announcement audio, and scheduled for playback. The engine (`iras/engine.py`) runs all three; the console and the dashboard are interfaces over it, sending it commands and displaying the events it reports.
 
 ```mermaid
 flowchart TD
@@ -53,25 +137,31 @@ flowchart TD
         WEB[("etrain.info")] -->|HTTP| ET["etrainlib<br/>etrain.info client"]
     end
 
-    subgraph GEN["2 · Announcement generation"]
-        PL["player.py<br/>Classification, via stations,<br/>name normalisation"]
-        TPL["templates.py<br/>Per-language templates"] --> PL
-        STN[("stations.json<br/>Station names")] --> PL
-        NSG[("nsg_data.json<br/>RDSO station categories")] --> PL
-        PL -->|filled templates| VOX["vox.py<br/>Phrase caching and stitching"]
+    subgraph GEN["2 · Announcement generation (iras/)"]
+        TIM["timing.py<br/>Stage classification"]
+        NAM["names.py<br/>Via stations,<br/>spoken names"]
+        STN[("stations.json<br/>Station names")] --> NAM
+        NSG[("nsg_data.json<br/>RDSO station categories")] --> NAM
+        TPL["templates.py<br/>Per-language templates"] --> BLD
+        TIM --> BLD["build.py<br/>Announcement assembly"]
+        NAM --> BLD
+        BLD -->|filled templates| VOX["vox.py<br/>Phrase caching and stitching"]
         VOX <--> CACHE[("anns/cache<br/>Cached phrases")]
         VOX -->|uncached phrases| SPK["speaker.py<br/>Google Cloud TTS"]
     end
 
-    subgraph PLAY["3 · Playback (console.py)"]
-        PROD["Producer<br/>Runs every 70 s"] --> HEAP[["Priority queue"]]
-        HEAP --> CONS["Consumer<br/>Repeats and cooldowns"]
+    subgraph PLAY["3 · Scheduling and playback (iras/engine.py)"]
+        FETCH["Fetch loop<br/>Every 70 s"] --> QUEUE[["Queue<br/>One entry per train"]]
+        STG[("stages.py<br/>Stage table")] --> QUEUE
+        QUEUE --> PLY["Play loop<br/>Priority, ageing, repeats"]
+        PLY --> PLR["player.py<br/>Playback"]
     end
 
-    ET -->|live board, schedules,<br/>coach positions| PL
-    VOX -->|announcement audio| PROD
-    USER(["User"]) -->|selects station| PROD
-    CONS --> OUT(["Local / station speakers"])
+    ET -->|live board, schedules,<br/>coach positions| FETCH
+    FETCH --> TIM
+    BLD -->|announcement audio| QUEUE
+    UI(["console.py / gui/"]) <-->|commands, events| FETCH
+    PLR --> OUT(["Local / station speakers"])
 ```
 
 ## Methodology
@@ -80,20 +170,22 @@ This section describes the pipeline from live train data to a played announcemen
 
 ### Execution Model
 
-`console.py` runs two concurrent asyncio tasks:
+The `Engine` class in `iras/engine.py` runs two concurrent asyncio tasks:
 
-- **Producer** (`fetch_announcements`): every 70 seconds, fetches the live arrivals/departures board for the selected station, generates an announcement for each relevant train, and pushes it onto a shared priority heap.
-- **Consumer** (`play_announcements`): pops the highest-priority announcement from the heap, applies the playback rules described under [Scheduling](#scheduling), and plays it, displaying progress with `tqdm`.
+- **Fetch loop** (`fetch_loop`): every 70 seconds (configurable), or immediately when requested, fetches the live arrivals/departures board for the selected station, determines each train's announcement stage, and builds an announcement for every train whose stage or details have changed. Each new announcement replaces the train's entry in the queue.
+- **Play loop** (`play_loop`): selects the next announcement that is due, according to the rules described under [Scheduling](#scheduling), and plays it through `iras/player.py`.
 
-Audio generation runs in worker threads, so the producer and consumer operate independently: generating new announcements does not delay playback, and playback does not delay the next poll.
+Audio generation runs in worker threads, so the two loops operate independently: generating new announcements does not delay playback, and playback does not delay the next fetch.
+
+The engine has no user interface of its own. The console and the dashboard send it commands (fetch, skip, pause, play a train now, set a platform, change the volume or settings) and display the events it reports (log lines, the board, the queue, the announcement being played).
 
 ### Data Acquisition
 
-Live station data is fetched from [etrain.info](https://etrain.info) over HTTP. BeautifulSoup parses the HTML embedded in the JSON responses into structured fields: train number, name, source, destination, timings, and platform. If etrain.info requests a captcha, it is displayed in the terminal for the user to solve.
+Live station data is fetched from [etrain.info](https://etrain.info) over HTTP. BeautifulSoup parses the HTML embedded in the JSON responses into structured fields: train number, name, source, destination, timings, and platform. If etrain.info requests a captcha, it is displayed in the terminal, or as a dialog in the dashboard, for the user to solve.
 
 ### Announcement Classification
 
-Trains without an assigned platform, and local, MEMU, fast EMU, and parcel services, are excluded by `etrainlib`. For each remaining train, `choose_msg` in `player.py` compares the expected arrival and departure times with the current time and selects an announcement type:
+Trains whose names contain an excluded word (local, MEMU, fast EMU, and parcel services by default, see [Settings](#settings)) are left off the board, and trains without an assigned platform are not announced. For each remaining train, `choose_msg` in `iras/timing.py` compares the expected arrival and departure times with the current time and selects an announcement type:
 
 | Train at this station | Time until event | Announcement |
 | --- | --- | --- |
@@ -111,9 +203,9 @@ Passing-through trains use the `*_middle` templates, which state both the origin
 
 ### Via Station Selection
 
-Announcements name only a few significant intermediate stations rather than every stop. `build_via_stations` retrieves the train's schedule, takes the stops between the current station and the destination, and:
+Announcements name only a few significant intermediate stations rather than every stop. `build_via_stations` in `iras/names.py` uses the train's schedule, takes the stops between the current station and the destination, and:
 
-1. Ranks them by **NSG category** from the RDSO station classification (`dataset/station/nsg_data.json`, extracted from the RDSO PDFs by `dataset_parser.py`). NSG (non-suburban) stations rank above SG (suburban) and HG (halt) stations, with distance used as a tie-breaker.
+1. Ranks them by **NSG category** from the RDSO station classification (`dataset/station/nsg_data.json`, extracted from the RDSO PDFs by `tools/dataset_parser.py`). NSG (non-suburban) stations rank above SG (suburban) and HG (halt) stations, with distance used as a tie-breaker.
 2. Selects the top five.
 3. Re-orders the selection by distance, so stations are announced in travel order.
 
@@ -121,13 +213,19 @@ Each retrieved schedule is also merged into `stations.json`, so the station list
 
 ### Text Normalisation
 
-Names returned by etrain.info contain abbreviations that would otherwise be spelled out letter by letter by the TTS engine. `player.py` expands train-name abbreviations (`SF` → Superfast, `EXP` → Express, `JS` → Jan Shatabdi, `VB EXP` → Vande Bharat Express, …) and station-name abbreviations (`CNTL` → Central, `CANTT` → Cantonment, `RD` → Road, …), and replaces station codes in train names with full station names.
+Names returned by etrain.info contain abbreviations that would otherwise be spelled out letter by letter by the TTS engine. `iras/names.py` expands train-name abbreviations (`SF` → Superfast, `EXP` → Express, `JS` → Jan Shatabdi, `VB EXP` → Vande Bharat Express, …) and station-name abbreviations (`CNTL` → Central, `CANTT` → Cantonment, `RD` → Road, …), and replaces station codes in train names with full station names, so that `MS QLN EXP` is announced as "Chennai Egmore Kollam Express". Train names are expanded word by word, so an abbreviation is never replaced inside a longer word.
 
-The suffix ` JN` is removed from spoken station names. Most major stations are junctions, so retaining it would produce announcements such as "via Madurai Junction, Dindigul Junction, Virudhunagar Junction, Tirunelveli Junction, Nagercoil Junction", where the repeated suffix obscures the station names and reduces intelligibility.
+The spoken name of a station is chosen in the following order:
+
+1. A manual override in `SPOKEN_NAMES`, for names that are written correctly but are wrong when read aloud (e.g. `STM` → "Saint Thomas Mount").
+2. The station's display name from `dataset/station/stations_geo.json`, taken from Wikidata.
+3. The name used by etrain.info, with its abbreviations expanded.
+
+The word "Junction" is omitted from spoken station names in every language, whether it appears as `JN` or `J` in English or as जंक्शन or சந்திப்பு in Hindi and Tamil. Most major stations are junctions, so retaining it would produce announcements such as "via Madurai Junction, Dindigul Junction, Virudhunagar Junction, Tirunelveli Junction, Nagercoil Junction", where the repeated suffix obscures the station names and reduces intelligibility.
 
 ### Announcement Templates
 
-Each announcement in `templates.py` is defined as an ordered list of tokens for each language:
+Each announcement in `iras/templates.py` is defined as an ordered list of tokens for each language:
 
 ```python
 "en": ["{cache[attention]}", "{cache[train_number]}", "{train[no]}", "{train[name]}",
@@ -135,27 +233,29 @@ Each announcement in `templates.py` is defined as an ordered list of tokens for 
        "{cache[platform_label]}", "{train[pf]}"],
 ```
 
-- `{cache[key]}` refers to a fixed phrase (e.g. "Your kind attention please!", "platform number"), defined per language in `vox.py`.
+- `{cache[key]}` refers to a fixed phrase (e.g. "Your kind attention please!", "platform number"), defined per language in `iras/vox.py`.
 - `{train[key]}` is substituted with live train data. The train number is expanded into individual digits, each mapped to a cached phrase (`{cache[one]}`, `{cache[two]}`, …), so that `12635` is announced as "one two six three five", in line with standard railway practice.
 
 Token order is defined independently for each language rather than translated from English. Tamil and Hindi are verb-final (e.g. "…platform number 4 *-இல் வந்து கொண்டிருக்கிறது*"), and their templates follow that word order.
 
 ### Phrase-Level Audio Caching
 
-`vox.py` synthesizes **each token individually** rather than whole announcements, and caches the results under `anns/cache/<lang>/`:
+`iras/vox.py` synthesises **each token individually** rather than whole announcements, and caches the results under `anns/cache/<lang>/`:
 
 - Fixed phrases are cached by key (e.g. `attention.mp3`).
 - Dynamic text (train names, station names, platform numbers) is cached under the first 10 hexadecimal characters of its SHA-512 hash.
 - Leading and trailing silence is trimmed from each phrase before caching. Phrases are joined with 50 ms gaps so that the result is heard as a continuous sentence.
 - Fixed phrases are preloaded into memory at startup using a thread pool.
 
-Once the cache is populated, most announcements require no TTS requests. A previously unseen train typically requires only a few new phrases, such as its name or a new via station. Timings (hours and minutes) are synthesized on first use like other dynamic text, and may therefore trigger TTS requests. As the set of possible values is small (24 hours and 60 minutes per language), the cache can be pre-filled with every timing value ahead of time, eliminating these requests.
+Once the cache is populated, most announcements require no TTS requests. A previously unseen train typically requires only a few new phrases, such as its name or a new via station. Timings (hours and minutes) are synthesised on first use like other dynamic text, and may therefore trigger TTS requests. As the set of possible values is small (24 hours and 60 minutes per language), the cache can be pre-filled with every timing value ahead of time, eliminating these requests.
 
 ### Announcement Assembly
 
-For each train, the three language versions are generated in parallel (`asyncio.to_thread`) and sped up by a factor of 1.1 to match the pace of station announcements. They are concatenated in the order **Tamil → Hindi → English**, separated by 500 ms of silence, and prefixed with the signature station chime ("ting ting"). The result is exported to `anns/trains/<train_no>_<train_name>.mp3`; each language version is also saved to `anns/final/`.
+For each train, `iras/build.py` generates the language versions in parallel (`asyncio.to_thread`) and speeds them up by a factor of 1.1 to match the pace of station announcements. They are concatenated in the order **Tamil → Hindi → English**, separated by 500 ms of silence, and prefixed with the signature station chime ("ting ting"). The result is exported to `anns/trains/<train_no>_<train_name>_<stage>.mp3`, one file per train and stage, so that a newer announcement never overwrites audio still waiting in the queue; each language version is also saved to `anns/final/`.
 
-Speech is synthesized with a Google Cloud **WaveNet** female voice for each language (`en-IN`, `hi-IN`, `ta-IN`), selected in `speaker.py`.
+The languages and their order, the silence between them, the speed, and the chime are the defaults described here, and can be changed under [Settings](#settings).
+
+Speech is synthesised with a Google Cloud **WaveNet** female voice for each language (`en-IN`, `hi-IN`, `ta-IN`), selected in `iras/speaker.py`.
 
 ### Example: Generating an Announcement
 
@@ -207,46 +307,50 @@ Both translate to: *"Passengers' kind attention! Train number one two six three 
 [chime] [500 ms] [Tamil] [500 ms] [Hindi] [500 ms] [English] [500 ms]
 ```
 
-The result is exported to `anns/trains/12635_VAIGAI_EXP.mp3` and queued at priority 1 (see [Scheduling](#scheduling)).
+The result is exported to `anns/trains/12635_VAIGAI_EXP_arrival_on_middle.mp3` and queued at priority 1 (see [Scheduling](#scheduling)).
 
 ### Scheduling
 
-Queue entries are tuples of `(priority, event_time, file, type, train_no)`. The heap therefore orders announcements by priority, then by the earliest event time:
+How each stage is played is defined by the stage table in `iras/stages.py`, which can also be edited under [Settings](#settings):
 
-| Priority | Announcement | Repeats | Burst interval | Cooldown |
-| --- | --- | --- | --- | --- |
-| 1 | Arriving on platform | 3 | 5–10 s | 70 s |
-| 2 | Ready for departure | 3 | 0 s | 70 s |
-| 3 | Is on platform | 3 | 10 s | 90 s |
-| 4 | Arriving shortly | 2 | 30 s | 3 min |
-| 5 | Expected to arrive | 2 | 1 min | 5 min |
-| 6 | Scheduled to depart | 2 | 90 s | 5 min |
+| Stage | Priority | Plays | Gap | Repeat | Age | Coach positions |
+| --- | --- | --- | --- | --- | --- | --- |
+| Arriving on platform | 1 | 3 | 5–10 s | 70 s | never | yes |
+| Ready for departure | 2 | 3 | 0 s | 70 s | 5 min | no |
+| Is on platform | 3 | 2 | 10 s | 3 min | never | no |
+| Arriving shortly | 4 | 2 | 30 s | 3 min | 10 min | no |
+| Expected to arrive | 5 | 2 | 1 min | 5 min | 10 min | yes |
+| Scheduled to depart | 6 | 2 | 90 s | 7 min | 10 min | yes |
+| Coach positions | 5 | 1 | 0 s | 5 min | 10 min | – |
 
-For each train, the consumer records the time of the last announcement, its type, and its play count. Before playback, the following rules are applied:
+- **Priority**: among the announcements that are due, the one with the lowest priority number plays first. Ties are broken by the train's event time, so the train due soonest plays first.
+- **Plays and gap**: on entering a stage, the announcement is played the given number of times, with the gap between plays.
+- **Repeat**: after the last play, the announcement is played again after this interval, for as long as the train remains in the stage. The repeat interval is therefore the longest time a passenger who has just arrived at the station waits to hear about a train.
+- **Age**: an announcement that has been due for this long without playing, because higher-priority announcements kept playing first, is promoted by one priority level, and by one more level for each further interval, up to priority 1. This prevents lower-priority announcements from being held back indefinitely when the queue is busy.
 
-- **Expiry:** announcements for events more than 60 s in the past are discarded.
-- **Burst interval:** an announcement of the same type for the same train is not replayed until its burst interval has elapsed, so repeats are spaced apart.
-- **Cooldown:** once an announcement type has reached its repeat limit, it is suppressed for the cooldown period, after which the play count is reset.
-- **Status changes:** these rules apply only to announcements of the same type. When a train's status changes (e.g. from "arriving shortly" to "arriving on platform"), the new announcement is played without delay.
-- **Priority ageing:** announcements that have not played recently are promoted by one priority level: after 5 min for priorities 1–2, and after 10 min for priorities 4–6. This prevents starvation of lower-priority announcements.
+The queue holds one entry per train, and a second for its coach positions. When a train's stage changes (e.g. from "arriving shortly" to "arriving on platform"), its entry is replaced and the new announcement is due at once. When only its details change, such as a new platform or expected time, the audio is rebuilt and later plays use it, without restarting the count of plays. A train is removed from the queue once it has no stage left to announce, such as after it departs.
 
-For "expected to arrive" and "scheduled to depart" announcements, the producer additionally retrieves the train's **coach positions** and queues a separate announcement giving the position of each coach from the engine.
+For the stages marked above, the engine also retrieves the train's **coach positions**, once per train, and queues an announcement giving the position of each coach from the engine. Entering another of those stages plays the coach positions again.
+
+Announcing a train immediately, from the dashboard's play button or the console's `announce` command, interrupts the announcement being played. The requested announcement plays once, and the interrupted announcement then plays again from the beginning.
 
 ## Future Improvements
 
-- Support for rescheduled, diverted, and canceled trains.
-- Enhanced polling mechanism for optimized API calls based on train proximity.
-- Improved batching of announcements to minimize redundancy.
+- Support for rescheduled, diverted, and cancelled trains.
+- Enhanced polling mechanism for optimised API calls based on train proximity.
+- Improved batching of announcements to minimise redundancy.
 - Support for late arriving trains.
-- Operator takeover functionality to allow manual control of announcements.
+- Fuller operator control, such as holding or editing individual announcements.
 - Advanced error handling for network issues or incomplete data.
 - Multi-station management for more complex scenarios.
-
----
 
 ## Acknowledgements
 
 - [Indian Railways](https://indianrailways.gov.in/)
 - [RDSO Documentation](https://rdso.indianrailways.gov.in/)
 - [etrain.info](https://etrain.info/)
+
+## License
+
+IRAS-New is released under the Sairam Free License (SFL). It may be used and modified free of charge for personal, educational, or organisational purposes. Modified versions may be shared only under a different name and clearly marked as modified, the unmodified software may not be redistributed, and no version may be sold or used for commercial gain. See [LICENSE](LICENSE) for the full terms.
 
