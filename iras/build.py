@@ -36,7 +36,8 @@ TYPES = {
 }
 TYPE_NAMES = {ann_type: name for name, ann_type in TYPES.items()}
 
-LANGUAGES = ["ta", "hi", "en"]
+LANGUAGES = ["ta", "hi", "en"]  # spoken in this order
+LANG_GAP = 500  # ms of silence after each language
 ANNOUNCEMENTS_PATH = ROOT / "anns" / "trains"
 INTRO_SOUNDS_FOLDER = ROOT / "announcers" / "sounds"
 
@@ -46,7 +47,7 @@ INTROS = {
     "coach_pos": ("Announcement_notification.wav", 2, 0),
 }
 
-# filled by load(), file name -> sound
+# file name -> sound, filled by load() and by intro_for when settings pick another
 intro_sounds: dict[str, pydub.AudioSegment] = {}
 
 ann_types_text = {
@@ -73,8 +74,16 @@ def load():
     }
 
 
+def intro_sound_files() -> list[str]:
+    return sorted(
+        fp.name for fp in INTRO_SOUNDS_FOLDER.iterdir() if fp.suffix in (".wav", ".mp3")
+    )
+
+
 def intro_for(kind: str) -> pydub.AudioSegment:
     file, times, gain = INTROS[kind]
+    if file not in intro_sounds:
+        intro_sounds[file] = vox.load_audio(INTRO_SOUNDS_FOLDER / file)
     return intro_sounds[file] * times + gain
 
 
@@ -82,9 +91,9 @@ def match_type(ann_type: int, lang: str) -> list[str]:
     return ann_types_text.get(ann_type, no_info).get(lang, [])
 
 
-async def coach_pos_main(
+async def fetch_coach_pos(
     train_no: str, train_name: str, captcha_resolver=async_default_captcha_resolver
-):
+) -> list[str]:
     async with ETrainAPIAsync(captcha_resolver=captcha_resolver) as etrain:
         positions = await etrain.get_coach_positions(
             train_no, train_name.replace(" ", "-")
@@ -100,7 +109,11 @@ async def coach_pos_main(
     ):
         coach_pos_hints += [names.coach_pos_abbv.get(c_name, c_name), coach_p]
     print("Coach positions:", coach_pos_hints)
+    return coach_pos_hints
 
+
+async def build_coach_pos(train_no: str, train_name: str, coach_pos_hints: list[str]):
+    # apart from fetching, so a settings change can rebuild it without etrain.info
     train = {
         "no": train_no,
         "name": names.spoken_train_name(train_name),
@@ -118,9 +131,7 @@ async def coach_pos_main(
     return ann_file
 
 
-async def create_announcement_for(
-    ann_type, train: dict[str, Any], languages=LANGUAGES, delta=500
-):
+async def create_announcement_for(ann_type, train: dict[str, Any], languages=LANGUAGES):
     segments = []
     tasks = []
     for lang in languages:
@@ -151,7 +162,7 @@ async def create_announcement_for(
         if not segment:
             print("Skipping empty segment.")
             continue
-        final_segment += segment + pydub.AudioSegment.silent(duration=delta)
+        final_segment += segment + pydub.AudioSegment.silent(duration=LANG_GAP)
 
     return intro_for("train") + pydub.AudioSegment.silent(duration=500) + final_segment
 

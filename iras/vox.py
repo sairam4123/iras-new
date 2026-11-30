@@ -22,6 +22,7 @@ CACHE_FOLDER = ROOT / "anns" / "cache"
 FINAL_FOLDER = ROOT / "anns" / "final"  # every stitched announcement, per language
 
 LANGS = ["en", "hi", "ta"]
+SPEED = 1.1  # every announcement is sped up by this, 1 = as spoken
 CACHE_FPS = {lang: CACHE_FOLDER / lang for lang in LANGS}
 
 CACHE: dict[str, dict[str, pydub.AudioSegment]] = {lang: {} for lang in LANGS}
@@ -431,7 +432,9 @@ def stitch_announcement(ann_hints: list[str], lang: str) -> pydub.AudioSegment |
         / f"{hashlib.sha512(str(ann_hints).encode()).hexdigest()[:10]}_{lang}.mp3",
         format="mp3",
     )
-    return speedup(announcement, 1.1)
+    if SPEED <= 1:
+        return announcement  # speedup can't slow it down
+    return speedup(announcement, SPEED)
 
 
 def fill_train_details(ann_hints: list[str], train: dict[str, Any]) -> list[str]:

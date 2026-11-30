@@ -17,6 +17,9 @@ STAGES = {
     "coach_pos": {"priority": 5, "plays": 1, "gap": 0, "repeat": 300},
 }
 
+# stages that also fetch and announce the coach positions
+COACH_POS_STAGES = {"arrival", "departure"}
+
 # short stage names for the console status line and the dashboard
 STAGE_LABELS = {
     "arrival": "ARRIVAL",
