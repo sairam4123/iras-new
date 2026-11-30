@@ -65,6 +65,10 @@ DRAG_THRESHOLD = 4  # px, less than this is a click
 SETTLE_MS = 80  # redraw sharp + lay out labels once moving stops for this long
 SEARCH_DELAY_MS = 120
 LABEL_CELL = 4  # px, grid used to keep labels off dots, lines and each other
+HALO = 1.5  # px the label's outline reaches past its letters
+HALO_OFFSETS = [
+    (dx, dy) for dx in (-HALO, 0, HALO) for dy in (-HALO, 0, HALO) if dx or dy
+]
 
 
 def merc_y(lat: float) -> float:
@@ -416,24 +420,26 @@ class MapView(QWidget):
             painter.drawPixmap(inner.toRect(), speaker)
 
     def label_pixmap(self, text: str, major: bool) -> QPixmap:
-        # each label is drawn once (outlined text is slow) and then just copied
+        # each label is drawn once and then just copied
         key = (text, major)
         if key not in self.label_pixmaps:
             font = self.major_font if major else self.label_font
             metrics = QFontMetricsF(font)
-            path = QPainterPath()
-            path.addText(2, metrics.ascent() + 1, font, text)
             dpr = self.devicePixelRatioF()
             w, h = metrics.horizontalAdvance(text) + 4, metrics.height() + 2
             pixmap = QPixmap(int(w * dpr) + 1, int(h * dpr) + 1)
             pixmap.setDevicePixelRatio(dpr)
             pixmap.fill(Qt.GlobalColor.transparent)
-            halo = QPen(QColor(self.theme["land"]), 3.5)
-            halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            origin = QPointF(2, metrics.ascent() + 1)
             painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.strokePath(path, halo)
-            painter.fillPath(path, QColor(self.theme["text" if major else "muted"]))
+            painter.setFont(font)
+            # the halo is the text drawn shifted all round it, ~14x faster than
+            # stroking the text's outline (1 ms a name, too slow for a new area)
+            painter.setPen(QColor(self.theme["land"]))
+            for dx, dy in HALO_OFFSETS:
+                painter.drawText(origin + QPointF(dx, dy), text)
+            painter.setPen(QColor(self.theme["text" if major else "muted"]))
+            painter.drawText(origin, text)
             painter.end()
             self.label_pixmaps[key] = pixmap
         return self.label_pixmaps[key]
