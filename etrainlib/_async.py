@@ -112,21 +112,18 @@ class ETrainAPIAsync:
         keys = [captcha.get_text() for captcha in captcha_btns]
 
         match = re.search(r"sD\s*=\s*'([^']+)'", code)
-        if not match:
-            if self.debug:
-                print(
-                    "DEBUG: Invalid captcha data found, writing to invalid-captcha.html for debugging"
-                )
-            (CACHE_FOLDER / "invalid-captcha.html").write_text(code)
-            raise ETrainAPIError("invalid captchadata found", match)
-        encoded_hash = match.group(1)
-
-        if not match:
+        # after a few wrong keys etrain.info wants the text in the image typed
+        # instead, there are no keys and the form already has the captcha-text
+        text_input = captcha_soup.find("input", attrs={"name": "captcha-text"})
+        text_value = text_input.get("value") if text_input else None
+        if not match and not text_value:
             print(
                 "ERROR: Invalid captcha data found, writing to invalid-captcha.html for debugging"
             )
             (CACHE_FOLDER / "invalid-captcha.html").write_text(code)
             raise ETrainAPIError("invalid captchadata found", match)
+        encoded_hash = match.group(1) if match else str(text_value)
+
         if not image:
             print(
                 "ERROR: Invalid captcha image found, writing to invalid-captcha.html for debugging"
@@ -143,12 +140,14 @@ class ETrainAPIAsync:
         key = await self.captcha_handler(
             encoded_hash, keys, str(error), str(CAPTCHA_FOLDER / captcha_file)
         )
-        try:
-            index = keys.index(key)
-        except (ValueError, IndexError):
-            raise ETrainAPIError("invalid captcha key")
-
-        decoded_hash = decode_hash(encoded_hash, index)
+        if match:
+            try:
+                index = keys.index(key)
+            except (ValueError, IndexError):
+                raise ETrainAPIError("invalid captcha key")
+            decoded_hash = decode_hash(encoded_hash, index)
+        else:
+            decoded_hash = encoded_hash  # typed text, the form's value goes back as is
 
         new_json_resp = await self._request(
             "",

@@ -16,3 +16,18 @@ STAGES = {
     "no_info": {"priority": 7, "plays": 1, "gap": 0, "repeat": None},  # the easter egg
     "coach_pos": {"priority": 5, "plays": 1, "gap": 0, "repeat": 300},
 }
+
+# short stage names for the console status line and the dashboard
+STAGE_LABELS = {
+    "arrival": "ARRIVAL",
+    "arrival_middle": "ARRIVAL",
+    "arrival_shortly": "SHORTLY",
+    "arrival_shortly_middle": "SHORTLY",
+    "arrival_on": "ARRIVING",
+    "arrival_on_middle": "ARRIVING",
+    "on_platform": "ON PF",
+    "departure": "DEPARTURE",
+    "departure_ready": "READY",
+    "no_info": "NO INFO",
+    "coach_pos": "COACH POS",
+}

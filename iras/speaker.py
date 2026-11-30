@@ -4,7 +4,12 @@ import json
 import os
 import random
 from typing import Literal
-import google.cloud.texttospeech as tts
+
+# grpc reads this on import, its default resolver takes forever before the
+# first announcement starts
+os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
+
+import google.cloud.texttospeech as tts  # noqa: E402
 
 from . import ROOT
 

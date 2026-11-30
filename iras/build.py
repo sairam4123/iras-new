@@ -110,9 +110,11 @@ async def coach_pos_main(
     ann_file = (
         ANNOUNCEMENTS_PATH / f"{train_no}_{train_name.replace(' ', '_')}_coach_pos.mp3"
     )
-    (
+    announcement = (
         intro_for("coach_pos") + pydub.AudioSegment.silent(duration=500) + announcement
-    ).export(str(ann_file), format="mp3")
+    )
+    # ffmpeg takes a while, off the loop so the dashboard doesn't freeze
+    await asyncio.to_thread(announcement.export, str(ann_file), format="mp3")
     return ann_file
 
 
@@ -162,5 +164,5 @@ async def build_announcement(train_no: str, train_name: str, ann_type, train: di
     ann_file = (
         ANNOUNCEMENTS_PATH / f"{train_no}_{train_name.replace(' ', '_')}_{type_name}.mp3"
     )
-    (announcement + 3).export(str(ann_file), format="mp3")
+    await asyncio.to_thread((announcement + 3).export, str(ann_file), format="mp3")
     return ann_file

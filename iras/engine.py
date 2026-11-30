@@ -16,7 +16,8 @@ COACH_POS_STAGES = {TYPES["arrival"], TYPES["departure"]}
 class Engine:
     # fetches trains, builds their announcements and plays them, frontends
     # (console, Qt) send commands in and listen to events coming out:
-    # "log" (str), "trains" (dict), "queue" (list), "now_playing" (entry or None)
+    # "log" (str), "trains" (dict), "queue" (list), "now_playing" (entry or None),
+    # "fetching" (bool)
 
     def __init__(self, stn_code: str, stn_name: str, captcha_resolver):
         self.stn_code = stn_code
@@ -29,6 +30,8 @@ class Engine:
         self.logs = collections.deque(maxlen=200)
         self.paused = False
         self.now_playing: dict | None = None
+        self.fetching = False
+        self.next_fetch: datetime.datetime | None = None  # None until the first fetch
         self.fetch_wake = asyncio.Event()
 
     # events out
@@ -80,7 +83,7 @@ class Engine:
             "key": f"{train_no}_now",
             "train_no": train_no,
             "name": train["name"],
-            "stage": train["stage"],
+            "stage": TYPE_NAMES[train["stage"]],  # queue entries carry the name
             "ann_file": train["ann_file"],
             "priority": 0,  # before everything else
             "time": datetime.datetime.now(),
@@ -112,11 +115,18 @@ class Engine:
     async def fetch_loop(self):
         while True:
             self.fetch_wake.clear()
+            self.fetching = True
+            self.emit("fetching", True)
             try:
                 await self.fetch()
             except Exception as e:
                 self.log(f"Fetch failed: {e}")
                 traceback.print_exc()
+            self.fetching = False
+            self.next_fetch = datetime.datetime.now() + datetime.timedelta(
+                seconds=FETCH_EVERY
+            )
+            self.emit("fetching", False)
             try:
                 await asyncio.wait_for(self.fetch_wake.wait(), FETCH_EVERY)
             except TimeoutError:

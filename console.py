@@ -13,6 +13,7 @@ from autocomplete import autocomplete, read_key, terminal_keys
 from iras import ROOT, build, player
 from iras.build import TYPE_NAMES
 from iras.engine import Engine
+from iras.stages import STAGE_LABELS
 
 STATIONS_FILE = ROOT / "stations.json"
 PROMPT = "iras> "
@@ -24,21 +25,6 @@ NAME_MIN = 18
 NAME_MAX = 30  # long names grow up to this before the meter gets the rest
 METER_MIN = 10
 FIXED_WIDTH = 58  # every column but the name and the meter steps, with gaps
-
-# short stage names for the status line
-STAGE_LABELS = {
-    "arrival": "ARRIVAL",
-    "arrival_middle": "ARRIVAL",
-    "arrival_shortly": "SHORTLY",
-    "arrival_shortly_middle": "SHORTLY",
-    "arrival_on": "ARRIVING",
-    "arrival_on_middle": "ARRIVING",
-    "on_platform": "ON PF",
-    "departure": "DEPARTURE",
-    "departure_ready": "READY",
-    "no_info": "NO INFO",
-    "coach_pos": "COACH POS",
-}
 
 STATE_COLOURS = {
     "PLAYING": "\x1b[32m",  # green
@@ -400,6 +386,7 @@ async def main():
             run.cancel()
             status.cancel()
             player.stop()
+            out.raw("\r\x1b[2K")  # no prompt left behind
             reset_status()
             sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
 

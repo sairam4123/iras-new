@@ -24,6 +24,7 @@ dependencies = [
     "fuzzywuzzy>=0.18.0",
     "python-levenshtein>=0.27.4",
     "pyside6-essentials>=6.12.0",
+    "qasync>=0.28.0",
 ]
 
 [dependency-groups]

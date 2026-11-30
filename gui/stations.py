@@ -1,14 +1,15 @@
 import json
-from pathlib import Path
 
 from fuzzywuzzy import fuzz, process
 
-STATIONS_FILE = Path("stations.json")
-GEO_FILE = Path("dataset/station/stations_geo.json")
+from iras import ROOT
+
+STATIONS_FILE = ROOT / "stations.json"
+GEO_FILE = ROOT / "dataset" / "station" / "stations_geo.json"
 MAP_LAYER_FILES = {
-    "outline": Path("dataset/station/india_outline.json"),
-    "states": Path("dataset/station/state_borders.json"),
-    "rail_lines": Path("dataset/station/rail_lines.json"),
+    "outline": ROOT / "dataset" / "station" / "india_outline.json",
+    "states": ROOT / "dataset" / "station" / "state_borders.json",
+    "rail_lines": ROOT / "dataset" / "station" / "rail_lines.json",
 }  # all built by geo_parser.py
 
 # NSG 1-3 stations win close fuzzy matches, "MADURI" -> Madurai over Mandurai
