@@ -9,26 +9,19 @@ from concurrent.futures import ThreadPoolExecutor
 import pydub
 from pydub.effects import speedup
 
-import pathlib
-
 import re
 
-try:
-    from .speaker import t2s
-except ImportError:
-    from speaker import t2s
+from . import ROOT
+from .speaker import t2s
 
 ANN_HINT_REGEX = re.compile(r"\{cache\[(\w+)\]\}")
 TRAIN_HINT_REGEX = re.compile(r"\{train\[(\w+)\]\}")
 
-CACHE_FOLDER = pathlib.Path("anns/cache")
+CACHE_FOLDER = ROOT / "anns" / "cache"
+FINAL_FOLDER = ROOT / "anns" / "final"  # every stitched announcement, per language
 
-CACHE_FOLDER.mkdir(parents=True, exist_ok=True)
 LANGS = ["en", "hi", "ta"]
 CACHE_FPS = {lang: CACHE_FOLDER / lang for lang in LANGS}
-
-for lang, cache_fp in CACHE_FPS.items():
-    cache_fp.mkdir(parents=True, exist_ok=True)
 
 CACHE: dict[str, dict[str, pydub.AudioSegment]] = {lang: {} for lang in LANGS}
 
@@ -222,18 +215,19 @@ def build_cache_texts():
             ann_fp = CACHE_FPS[lang] / f"{key}.mp3"
             if not ann_fp.exists():
                 continue  # Skip if the file doesn't exist
-            all_tasks.append((lang, key))
+            all_tasks.append((lang, ann_fp))
         for key, _ in number_map.items():
             ann_fp = CACHE_FPS[lang] / f"{key}.mp3"
             if not ann_fp.exists():
                 continue  # Skip if the file doesn't exist
-            all_tasks.append((lang, key))
+            all_tasks.append((lang, ann_fp))
 
     print(f"Found {len(all_tasks)} total cached texts across all languages.")
     print("Loading and building cache for ONLY texts...")
     ts = time.time()
     with ThreadPoolExecutor(max_workers=None) as executor:
-        executor.map(load_cached_ann, all_tasks)
+        # list() so a file that fails to load raises here instead of vanishing
+        list(executor.map(load_single_file, all_tasks))
     te = time.time()
     print(
         f"Cache texts building completely finished! Time taken: {te - ts:.2f} seconds"
@@ -242,6 +236,13 @@ def build_cache_texts():
 
 def build_cache():
     build_cache_texts()
+
+
+def load():
+    for cache_fp in CACHE_FPS.values():
+        cache_fp.mkdir(parents=True, exist_ok=True)
+    FINAL_FOLDER.mkdir(parents=True, exist_ok=True)
+    build_cache()
 
 
 def build_cache_all():
@@ -416,9 +417,8 @@ def stitch_announcement(ann_hints: list[str], lang: str) -> pydub.AudioSegment |
     #         announcement += cached_audio + pydub.AudioSegment.silent(
     #             duration=50
     #         )  # add 100ms of silence between segments
-    pathlib.Path("anns/final").mkdir(parents=True, exist_ok=True)
     announcement.export(
-        pathlib.Path("anns/final")
+        FINAL_FOLDER
         / f"{hashlib.sha512(str(ann_hints).encode()).hexdigest()[:10]}_{lang}.mp3",
         format="mp3",
     )

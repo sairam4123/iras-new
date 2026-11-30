@@ -9,7 +9,7 @@ import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
-from etrain_adapter import ETrainAdapter
+from .etrain_adapter import ETrainAdapter
 
 STATIONS_FILE = Path("stations.json")
 NSG_FILE = Path("dataset/station/nsg_data.json")

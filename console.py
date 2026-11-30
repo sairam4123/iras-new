@@ -11,7 +11,7 @@ from pydub.playback import _play_with_simpleaudio as play
 from tqdm import tqdm
 
 from autocomplete import autocomplete
-from player import TYPES, coach_pos_main
+from iras.build import TYPES, coach_pos_main
 from player import main as player_main
 
 station_name = "Tambaram"

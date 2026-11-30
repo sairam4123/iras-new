@@ -6,6 +6,8 @@ import random
 from typing import Literal
 import google.cloud.texttospeech as tts
 
+from . import ROOT
+
 
 def get_service_account_info() -> dict:
     res = base64.b64decode(os.environ["GEN_LANG_JSON_KEY"]).decode("utf-8")
@@ -14,8 +16,7 @@ def get_service_account_info() -> dict:
 
 
 def get_service_account_info_path() -> dict:
-    path = os.path.join(os.getcwd(), "gen-lang-client.json")
-    with open(path, "r") as f:
+    with open(ROOT / "gen-lang-client.json", "r") as f:
         return json.load(f)
 
 
