@@ -25,6 +25,7 @@ from iras import player, timing
 from iras.engine import Engine
 from iras.stages import STAGE_LABELS
 
+from .about import add_menu_bar
 from .icons import icon, set_icon
 from .settings import SettingsPage
 from .stations import station_name
@@ -286,6 +287,7 @@ class Dashboard(QWidget):
         self.pages.addWidget(self.settings_page)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setMenuBar(add_menu_bar(self))  # takes no room on macOS
         layout.addWidget(self.pages)
 
         self.timer = QTimer(self)
@@ -461,11 +463,11 @@ class Dashboard(QWidget):
         playing_no = playing["train_no"] if playing else None
         for train_no, btn in self.play_buttons.items():
             if train_no != playing_no:
-                shown, name, text, tip = "play", "play", "▶", f"Play {train_no} now"
+                shown, name, text, tip = "play", "play", "Play", f"Play {train_no} now"
             elif self.engine.paused:
-                shown, name, text, tip = "resume", "play", "▶", "Resume"
+                shown, name, text, tip = "resume", "play", "Resume", "Resume"
             else:
-                shown, name, text, tip = "pause", "pause", "⏸", "Pause"
+                shown, name, text, tip = "pause", "pause", "Pause", "Pause"
             if btn.property("shown") == shown:
                 continue  # only touch the ones that changed
             btn.setProperty("shown", shown)
@@ -596,6 +598,7 @@ class Dashboard(QWidget):
     def go_back(self):
         # the map takes the dashboard's place, the announcements carry on until
         # another station is picked
+        self.picker.set_running([self.engine.stn_code])
         self.picker.setGeometry(self.geometry())
         self.picker.show()
         self.picker.raise_()
@@ -627,7 +630,7 @@ class Dashboard(QWidget):
         self.last_log.setVisible(not visible)  # the panel shows it already
         found = icon("open" if visible else "closed")
         if found.isNull():
-            self.log_btn.setText("▾  Log" if visible else "▸  Log")
+            self.log_btn.setText("Hide log" if visible else "Show log")
         else:
             self.log_btn.setIcon(found)
         if visible:

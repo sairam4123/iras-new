@@ -1,6 +1,6 @@
 import math
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -31,6 +31,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .about import add_menu_bar
+from .icons import icon, set_icon
 from .stations import nsg_label, search_stations, station_name
 from .theme import current_theme, theme_stylesheet
 
@@ -56,6 +58,9 @@ SMART_ZOOM = 2.5  # two-finger double tap
 FLY_TO_SCALE = 700  # close enough to see the station's neighbours by name
 
 CLICK_RADIUS = 9  # px
+ZOOM_ICON = QSize(18, 18)
+RUNNING_BADGE = 22  # px, the speaker over a station announcing now
+RUNNING_BADGE_GAP = 6  # px between it and the station's dot
 DRAG_THRESHOLD = 4  # px, less than this is a click
 SETTLE_MS = 80  # redraw sharp + lay out labels once moving stops for this long
 SEARCH_DELAY_MS = 120
@@ -75,11 +80,16 @@ def station_tier(stn: dict) -> int:
     return len(TIERS) - 1
 
 
-def rect_cells(x0: float, y0: float, x1: float, y1: float) -> list[tuple[int, int]]:
+def rect_cells(
+    x0: float, y0: float, x1: float, y1: float, grid: tuple[float, float]
+) -> list[tuple[int, int]]:
+    # grid is where the cells start on screen, it moves with the map so a pan
+    # puts everything in the same cells and the labels stay where they are
+    gx, gy = grid
     return [
         (cx, cy)
-        for cx in range(int(x0 // LABEL_CELL), int(x1 // LABEL_CELL) + 1)
-        for cy in range(int(y0 // LABEL_CELL), int(y1 // LABEL_CELL) + 1)
+        for cx in range(int((x0 - gx) // LABEL_CELL), int((x1 - gx) // LABEL_CELL) + 1)
+        for cy in range(int((y0 - gy) // LABEL_CELL), int((y1 - gy) // LABEL_CELL) + 1)
     ]
 
 
@@ -116,12 +126,15 @@ class MapView(QWidget):
         self.cx, self.cy = 0.0, 0.0
         self.user_moved = False  # until then, resizing keeps all of India in view
         self.selected: str | None = None
+        self.running: set[str] = set()  # stations announcing now, marked and named
         self.hover: str | None = None
         self.press_pos: QPointF | None = None
         self.last_pos = QPointF()
         self.dragging = False
         self.native_pinch = False  # macOS sends both native and Qt pinches, use one
         self.labels = []  # (scene point, px offset, text, tier, is_selected)
+        # station code -> spot its label is in now, tried first at the next layout
+        self.label_spots: dict[str, int] = {}
         self.blocked_rects = []  # QRects in our px covered by search box, cards
         self.label_pixmaps: dict[tuple[str, bool], QPixmap] = {}
 
@@ -260,6 +273,15 @@ class MapView(QWidget):
         self.layout_labels()
         self.update()
 
+    def set_running(self, codes: list[str]):
+        self.running = set(codes)
+        self.layout_labels()
+        self.update()
+
+    def pinned(self) -> set[str]:
+        # named at every zoom, ahead of the others
+        return {self.selected} | self.running
+
     def apply_theme(self, theme: dict):
         self.theme = theme
         self.overview = None
@@ -339,6 +361,8 @@ class MapView(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.draw_ring(painter, self.hover, 7, 2)
         self.draw_ring(painter, self.selected, 9, 3)
+        for code in self.running:
+            self.draw_running(painter, code)
         self.draw_labels(painter)
 
     def draw_part(self, painter, pixmap: QPixmap | None, rect: QRectF, visible: QRectF):
@@ -365,6 +389,31 @@ class MapView(QWidget):
         painter.setPen(QPen(QColor(self.theme["accent"]), width))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(QPointF(sx, sy), radius, radius)
+
+    def running_badge(self, code: str) -> QRectF | None:
+        # the speaker above a running station's dot, in our px
+        stn = self.stations[code]
+        if stn["lat"] is None:
+            return None
+        sx, sy = self.to_screen(stn["lng"], merc_y(stn["lat"]))
+        size = RUNNING_BADGE
+        return QRectF(sx - size / 2, sy - size - RUNNING_BADGE_GAP, size, size)
+
+    def draw_running(self, painter: QPainter, code: str):
+        badge = self.running_badge(code)
+        if badge is None:
+            return
+        self.draw_ring(painter, code, 9, 3)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self.theme["accent"]))
+        painter.drawEllipse(badge)
+        speaker = icon("volume").pixmap(int(badge.width() * 0.6))
+        if not speaker.isNull():
+            inner = badge.adjusted(
+                badge.width() * 0.2, badge.height() * 0.2,
+                -badge.width() * 0.2, -badge.height() * 0.2,
+            )
+            painter.drawPixmap(inner.toRect(), speaker)
 
     def label_pixmap(self, text: str, major: bool) -> QPixmap:
         # each label is drawn once (outlined text is slow) and then just copied
@@ -405,22 +454,40 @@ class MapView(QWidget):
         # rail lines, the cards and each other at whatever zoom we're at
         scale = self.scale
         w, h = self.width(), self.height()
+        gx, gy = self.to_screen(0, 0)
+        grid = (gx % LABEL_CELL, gy % LABEL_CELL)
         occupied: set[tuple[int, int]] = set()  # cards, dots, labels: never cover
         rail_cells: set[tuple[int, int]] = set()  # only major stations may cover
         for rect in self.blocked_rects:  # a label under a card can't be read
             occupied.update(
-                rect_cells(rect.left() - 4, rect.top() - 4, rect.right() + 4, rect.bottom() + 4)
+                rect_cells(
+                    rect.left() - 4,
+                    rect.top() - 4,
+                    rect.right() + 4,
+                    rect.bottom() + 4,
+                    grid,
+                )
             )
+
+        pinned = self.pinned()
+        for code in self.running:  # labels go round the speaker, not over it
+            badge = self.running_badge(code)
+            if badge is not None:
+                occupied.update(
+                    rect_cells(
+                        badge.left(), badge.top(), badge.right(), badge.bottom(), grid
+                    )
+                )
 
         visible = []  # (code, sx, sy, tier, radius)
         for code, x, y, tier in self.points:
-            if scale < TIER_MIN_SCALE[tier] and code != self.selected:
+            if scale < TIER_MIN_SCALE[tier] and code not in pinned:
                 continue
             sx, sy = self.to_screen(x, y)
             if -20 <= sx <= w + 20 and -20 <= sy <= h + 20:
                 r = self.dot_radius(tier)
                 visible.append((code, sx, sy, tier, r))
-                occupied.update(rect_cells(sx - r, sy - r, sx + r, sy + r))
+                occupied.update(rect_cells(sx - r, sy - r, sx + r, sy + r, grid))
 
         view_rect = self.cache_rect
         for bounds, line in self.rail_lines:
@@ -434,61 +501,88 @@ class MapView(QWidget):
                 steps = min(int(max(abs(bx - ax), abs(by - ay)) / (LABEL_CELL / 2)) + 1, 4000)
                 for i in range(steps + 1):
                     px, py = ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps
-                    rail_cells.add((int(px // LABEL_CELL), int(py // LABEL_CELL)))
+                    rail_cells.add(
+                        (
+                            int((px - grid[0]) // LABEL_CELL),
+                            int((py - grid[1]) // LABEL_CELL),
+                        )
+                    )
 
         candidates = [
-            v for v in visible if scale >= TIER_LABEL_SCALE[v[3]] or v[0] == self.selected
+            v for v in visible if scale >= TIER_LABEL_SCALE[v[3]] or v[0] in pinned
         ]
-        # selected first, then major stations, then by NSG category
+        # selected and running first, then major stations, then the ones already
+        # showing so a station coming into view can't push them off, then by NSG
+        shown = self.label_spots
         candidates.sort(
-            key=lambda v: (v[0] != self.selected, v[3], self.stations[v[0]]["nsg"] or 99)
+            key=lambda v: (
+                v[0] not in pinned,
+                v[3],
+                v[0] not in shown,
+                self.stations[v[0]]["nsg"] or 99,
+            )
         )
 
         self.labels = []
+        self.label_spots = {}
         for code, sx, sy, tier, r in candidates:
             text = station_name(self.stations[code])
             metrics = QFontMetricsF(self.major_font if tier == 0 else self.label_font)
             tw, th = metrics.horizontalAdvance(text) + 4, metrics.height()
-            own = set(rect_cells(sx - r, sy - r, sx + r, sy + r))
-            spots = (  # right, left, above, below
+            own = set(rect_cells(sx - r, sy - r, sx + r, sy + r, grid))
+            spots = [  # right, left, above, below
                 (r + 4, -th / 2),
                 (-r - 4 - tw, -th / 2),
                 (-tw / 2, -r - 3 - th),
                 (-tw / 2, r + 3),
-            )
+                # then the corners, a diagonal line crosses all four above
+                (r + 2, -r - 1 - th),  # up right
+                (r + 2, r + 1),  # down right
+                (-r - 2 - tw, -r - 1 - th),  # up left
+                (-r - 2 - tw, r + 1),  # down left
+            ]
+            # the spot it had stays first, zooming in only makes room around it
+            order = list(range(len(spots)))
+            if code in shown:
+                order.remove(shown[code])
+                order.insert(0, shown[code])
             # clear of rail lines first; at a busy junction a major station's
             # name may sit over the lines (the halo keeps it readable)
             passes = (True, False) if tier == 0 else (True,)
             spot = None
             for avoid_rails in passes:
-                for ox, oy in spots:
+                for i in order:
+                    ox, oy = spots[i]
                     x0, y0 = sx + ox, sy + oy
                     if x0 < 0 or y0 < 0 or x0 + tw > w or y0 + th > h:
                         continue  # would be cut off by the window edge
-                    cells = rect_cells(x0, y0, x0 + tw, y0 + th)
+                    cells = rect_cells(x0, y0, x0 + tw, y0 + th, grid)
                     if all(
                         (c not in occupied or c in own)
                         and not (avoid_rails and c in rail_cells)
                         for c in cells
                     ):
-                        spot = (ox, oy)
+                        spot = i
                         break
-                if spot:
+                if spot is not None:
                     break
             if spot is None:
-                if code != self.selected:
+                if code not in pinned:
                     continue  # no room, zooming in will make some
-                spot = (r + 4, -th / 2)
-            ox, oy = spot
+                spot = 0
+            self.label_spots[code] = spot
+            ox, oy = spots[spot]
             occupied.update(
-                rect_cells(sx + ox - 2, sy + oy - 1, sx + ox + tw + 2, sy + oy + th + 1)
+                rect_cells(
+                    sx + ox - 2, sy + oy - 1, sx + ox + tw + 2, sy + oy + th + 1, grid
+                )
             )
             stn = self.stations[code]
             scene_pos = QPointF(stn["lng"], merc_y(stn["lat"]))
             self.labels.append(
-                (scene_pos, QPointF(ox, oy), text, tier, code == self.selected)
+                (scene_pos, QPointF(ox, oy), text, tier, code in pinned)
             )
-            self.label_pixmap(text, tier == 0 or code == self.selected)  # not mid-pinch
+            self.label_pixmap(text, tier == 0 or code in pinned)  # not mid-pinch
 
     # ---- mouse, trackpad, gestures ----
 
@@ -617,6 +711,7 @@ class MapPicker(QWidget):
         self.on_close = None  # called as it closes, None leaves closing to the app
         self.results: list[str] = []
         self.selected: str | None = None
+        self.running: list[str] = []  # stations announcing now, set by the dashboard
 
         self.view = MapView(stations, layers, self.on_map_click)
         self.view.setParent(self)
@@ -641,13 +736,13 @@ class MapPicker(QWidget):
         self.station_card = QFrame(self, objectName="card")
         self.card_title = QLabel(objectName="title")
         self.card_detail = QLabel(objectName="detail")
-        start_btn = QPushButton("Start announcements", objectName="primary")
+        self.start_btn = QPushButton("Start announcements", objectName="primary")
         cancel_btn = QPushButton("Cancel", objectName="secondary")
-        start_btn.clicked.connect(self.start)
+        self.start_btn.clicked.connect(self.start)
         cancel_btn.clicked.connect(self.deselect)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
-        buttons.addWidget(start_btn)
+        buttons.addWidget(self.start_btn)
         buttons.addWidget(cancel_btn)
         buttons.addStretch()
         layout = QVBoxLayout(self.station_card)
@@ -658,26 +753,50 @@ class MapPicker(QWidget):
         layout.addLayout(buttons)
         self.station_card.hide()
 
+        # where announcements are running, and the way back to them
+        self.running_card = QFrame(self, objectName="card")
+        self.running_name = QPushButton(objectName="secondary")
+        self.running_name.setIcon(icon("volume"))
+        self.running_name.setToolTip("Show it on the map")
+        self.running_name.clicked.connect(
+            lambda: self.running and self.view.fly_to(self.running[0])
+        )
+        return_btn = QPushButton("Return", objectName="primary")
+        return_btn.setToolTip("Back to the announcements")
+        return_btn.clicked.connect(self.close)  # the dashboard comes back as it closes
+        layout = QHBoxLayout(self.running_card)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        layout.addWidget(self.running_name)
+        layout.addWidget(return_btn)
+        self.running_card.hide()
+
         self.controls = QFrame(self, objectName="controls")
         layout = QVBoxLayout(self.controls)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(2)
-        for text, tip, action in (
-            ("+", "Zoom in", lambda: self.view.zoom(WHEEL_ZOOM**2, under_mouse=False)),
-            ("−", "Zoom out", lambda: self.view.zoom(WHEEL_ZOOM**-2, under_mouse=False)),
-            ("⌂", "Show all of India", self.view.fit_india),
+        for name, text, tip, action in (
+            (
+                "zoom_in",
+                "Zoom in",
+                "Zoom in",
+                lambda: self.view.zoom(WHEEL_ZOOM**2, under_mouse=False),
+            ),
+            (
+                "zoom_out",
+                "Zoom out",
+                "Zoom out",
+                lambda: self.view.zoom(WHEEL_ZOOM**-2, under_mouse=False),
+            ),
+            ("fit_india", "India", "Show all of India", self.view.fit_india),
         ):
-            btn = QToolButton(text=text, toolTip=tip, objectName="zoom")
+            btn = QToolButton(toolTip=tip, objectName="zoom")
+            btn.setIconSize(ZOOM_ICON)
+            set_icon(btn, name, text)
             btn.clicked.connect(action)
             layout.addWidget(btn)
 
-        on_map = len(self.view.points)
-        self.credit = QLabel(
-            f"{on_map:,} stations · locations: Wikidata (CC0), datameet (ODbL) · "
-            "rail lines: datameet, etrain.info · boundaries: datameet (CC0, CC BY 4.0)",
-            self,
-            objectName="credit",
-        )
+        self.menu_bar = add_menu_bar(self)
 
         self.search_timer = QTimer(self)
         self.search_timer.setSingleShot(True)
@@ -716,8 +835,16 @@ class MapPicker(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.view.setGeometry(self.rect())
+        top = self.menu_height()
+        self.menu_bar.setGeometry(0, 0, self.width(), top)
+        self.view.setGeometry(0, top, self.width(), self.height() - top)
         self.place_overlays()
+
+    def menu_height(self) -> int:
+        # macOS keeps the menu bar at the top of the screen, out of the window
+        if self.menu_bar.isNativeMenuBar():
+            return 0
+        return self.menu_bar.sizeHint().height()
 
     def closeEvent(self, event):
         if self.on_close:
@@ -727,24 +854,31 @@ class MapPicker(QWidget):
         super().closeEvent(event)
 
     def place_overlays(self):
-        w, h = self.width(), self.height()
+        w, h, top = self.width(), self.height(), self.menu_height()
         self.search_card.adjustSize()
-        self.search_card.move(16, 16)
+        self.search_card.move(16, top + 16)
         self.controls.adjustSize()
         self.controls.move(
             w - self.controls.width() - 16, h - self.controls.height() - 36
         )
-        self.credit.adjustSize()
-        self.credit.move(12, h - self.credit.height() - 10)
         self.station_card.adjustSize()
         self.station_card.move(
             (w - self.station_card.width()) // 2, h - self.station_card.height() - 40
         )
-        overlays = (self.search_card, self.controls, self.credit, self.station_card)
+        self.running_card.adjustSize()
+        self.running_card.move(w - self.running_card.width() - 16, top + 16)
+        overlays = (
+            self.search_card,
+            self.controls,
+            self.station_card,
+            self.running_card,
+        )
         for overlay in overlays:
             overlay.raise_()
-        # the view shares our coordinates, it fills the whole widget
-        self.view.blocked_rects = [o.geometry() for o in overlays if o.isVisible()]
+        # the view starts below the menu bar, its px are ours moved up by that
+        self.view.blocked_rects = [
+            o.geometry().translated(0, -top) for o in overlays if o.isVisible()
+        ]
         self.view.layout_labels()
         self.view.update()
 
@@ -833,6 +967,11 @@ class MapPicker(QWidget):
             details.append("location unknown")
         self.card_title.setText(station_name(stn))
         self.card_detail.setText("  ·  ".join(d for d in details if d))
+        # picking where it's already announcing just goes back to it
+        if code in self.running:
+            self.start_btn.setText("Back to announcements")
+        else:
+            self.start_btn.setText("Start announcements")
         self.station_card.show()
         self.place_overlays()
         self.view.select(code)
@@ -842,6 +981,21 @@ class MapPicker(QWidget):
         self.station_card.hide()
         self.place_overlays()
         self.view.select(None)
+
+    def set_running(self, codes: list[str]):
+        # the dashboard says where it's announcing before it shows the map
+        self.running = [code for code in codes if code in self.stations]
+        self.view.set_running(self.running)
+        if self.running:
+            names = ", ".join(
+                f"{station_name(self.stations[code])} ({code})" for code in self.running
+            )
+            self.running_name.setText(f"Announcing at {names}")
+            self.running_card.show()
+            self.view.fly_to(self.running[0])
+        else:
+            self.running_card.hide()
+        self.place_overlays()
 
     def start(self):
         if self.selected:

@@ -22,6 +22,9 @@ ICONS = {
     "open": ("chevron.down", QIcon.ThemeIcon.GoDown),
     "closed": ("chevron.right", QIcon.ThemeIcon.GoNext),
     "info": ("info.circle", QIcon.ThemeIcon.DialogInformation),
+    "zoom_in": ("plus.magnifyingglass", QIcon.ThemeIcon.ZoomIn),
+    "zoom_out": ("minus.magnifyingglass", QIcon.ThemeIcon.ZoomOut),
+    "fit_india": ("map", QIcon.ThemeIcon.ZoomFitBest),
 }
 
 

@@ -63,10 +63,6 @@ def theme_stylesheet(t: dict) -> str:
     }}
     QLabel#title {{ color: {t["text"]}; font-size: 18px; font-weight: 600; }}
     QLabel#detail {{ color: {t["muted"]}; font-size: 13px; }}
-    QLabel#credit {{
-        color: {t["muted"]}; font-size: 11px; background: {t["card"]};
-        border: 1px solid {t["card_border"]}; border-radius: 6px; padding: 2px 6px;
-    }}
     QPushButton#primary {{
         background: {t["accent"]}; color: {t["accent_text"]}; border: none;
         border-radius: 7px; padding: 7px 14px; font-weight: 600;

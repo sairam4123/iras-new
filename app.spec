@@ -9,6 +9,7 @@ datas = [
     ("assets", "assets"),
     ("announcers/sounds", "announcers/sounds"),
     ("stations.json", "."),  # copied to the user's folder on first run
+    ("pyproject.toml", "."),  # the About window's version
 ]
 for name in ("stations_geo", "nsg_data", "india_outline", "state_borders", "rail_lines"):
     datas.append((f"dataset/station/{name}.json", "dataset/station"))
