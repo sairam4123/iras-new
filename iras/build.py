@@ -1,5 +1,4 @@
 import asyncio
-import io
 import traceback
 from typing import Any
 
@@ -9,7 +8,6 @@ from etrainlib import async_default_captcha_resolver
 from etrainlib._async import ETrainAPIAsync
 
 from . import ROOT, names, vox
-from .speaker import t2s
 from .templates import (
     arrival,
     arrival_middle,
@@ -17,6 +15,7 @@ from .templates import (
     arrival_on_middle,
     arrival_shortly,
     arrival_shortly_middle,
+    coach_pos,
     departure,
     departure_ready,
     no_info,
@@ -63,12 +62,6 @@ ann_types_text = {
     TYPES["arrival_shortly_middle"]: arrival_shortly_middle,
 }
 
-coach_pos_ann = """
-Your kind attention please! Train number: {train[no]} {train[name]}. Coach position from engine:
-{train[coach_pos]}.
-"""
-
-
 def load():
     global intro_sounds
     names.load()
@@ -92,43 +85,34 @@ def match_type(ann_type: int, lang: str) -> list[str]:
 async def coach_pos_main(
     train_no: str, train_name: str, captcha_resolver=async_default_captcha_resolver
 ):
-    train_correct_number = " ; ".join(train_no[:]) + " ;"
-
     async with ETrainAPIAsync(captcha_resolver=captcha_resolver) as etrain:
-        coach_pos = await etrain.get_coach_positions(
+        positions = await etrain.get_coach_positions(
             train_no, train_name.replace(" ", "-")
         )
+    if not positions:
+        raise ValueError(f"no coach positions for {train_no}")
 
-    coach_pos_str = ";".join(
-        f"{names.coach_pos_abbv.get(c_name, c_name)}: {coach_p}"
-        for coach_p, c_name in coach_pos.items()
+    # each coach and its position is a clip of its own, said as one line
+    # tts reads "S3: 3" as "S3 is to 3"
+    coach_pos_hints = []
+    for coach_p, c_name in sorted(
+        positions.items(), key=lambda pos: int(pos[0]) if pos[0].isdigit() else 999
+    ):
+        coach_pos_hints += [names.coach_pos_abbv.get(c_name, c_name), coach_p]
+    print("Coach positions:", coach_pos_hints)
+
+    train = {
+        "no": train_no,
+        "name": names.spoken_train_name(train_name),
+        "coach_pos": coach_pos_hints,
+    }
+    announcement = await vox.create_announcement_sound(coach_pos["en"], train, "en")
+    ann_file = (
+        ANNOUNCEMENTS_PATH / f"{train_no}_{train_name.replace(' ', '_')}_coach_pos.mp3"
     )
-
-    print(coach_pos_str)
-    msg = coach_pos_ann.format_map(
-        {
-            "train": {
-                "no": train_correct_number,
-                "name": names.spoken_train_name(train_name),
-                "coach_pos": coach_pos_str,
-            }
-        }
-    )
-    print(msg)
-    with io.BytesIO() as f:
-        t2s(msg, f, lang="en-IN")
-        f.seek(0)
-        silent = pydub.AudioSegment.silent(duration=500)
-        announcement = pydub.AudioSegment.from_file(f)
-
-        ann_file = (
-            ANNOUNCEMENTS_PATH
-            / f"{train_no}_{train_name.replace(' ', '_')}_coach_pos.wav"
-        )
-        (intro_for("coach_pos") + silent + announcement).export(
-            str(ann_file), format="wav"
-        )
-
+    (
+        intro_for("coach_pos") + pydub.AudioSegment.silent(duration=500) + announcement
+    ).export(str(ann_file), format="mp3")
     return ann_file
 
 

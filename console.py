@@ -1,18 +1,50 @@
 import asyncio
 import datetime
 import json
+import shutil
+import signal
 import sys
+import threading
 
 import climage
-from aioconsole import ainput, aprint
 from fuzzywuzzy import process
 
-from autocomplete import autocomplete
+from autocomplete import autocomplete, read_key, terminal_keys
 from iras import ROOT, build, player
 from iras.build import TYPE_NAMES
 from iras.engine import Engine
 
 STATIONS_FILE = ROOT / "stations.json"
+PROMPT = "iras> "
+CAPTCHA_PROMPT = "captcha> "
+STATUS_EVERY = 0.5  # seconds between status line redraws
+
+# status line columns, the meter takes whatever width is left over
+NAME_MIN = 18
+NAME_MAX = 30  # long names grow up to this before the meter gets the rest
+METER_MIN = 10
+FIXED_WIDTH = 58  # every column but the name and the meter steps, with gaps
+
+# short stage names for the status line
+STAGE_LABELS = {
+    "arrival": "ARRIVAL",
+    "arrival_middle": "ARRIVAL",
+    "arrival_shortly": "SHORTLY",
+    "arrival_shortly_middle": "SHORTLY",
+    "arrival_on": "ARRIVING",
+    "arrival_on_middle": "ARRIVING",
+    "on_platform": "ON PF",
+    "departure": "DEPARTURE",
+    "departure_ready": "READY",
+    "no_info": "NO INFO",
+    "coach_pos": "COACH POS",
+}
+
+STATE_COLOURS = {
+    "PLAYING": "\x1b[32m",  # green
+    "PAUSED": "\x1b[33m",  # yellow
+    "IDLE": "\x1b[2m",  # dim
+}
 
 HELP = """Commands:
   trains              trains being announced
@@ -31,6 +63,78 @@ HELP = """Commands:
 stations: dict[str, dict] = {}
 station_name_code: dict[str, str] = {}
 
+
+class PromptOut:
+    # stands in for sys.stdout and sys.stderr, keeps the prompt and what's typed
+    # on the bottom line while everything printed scrolls above it
+
+    def __init__(self, out):
+        self.out = out
+        self.lock = threading.RLock()  # printing, typing and the status line
+        self.prompt = PROMPT
+        self.typed = ""
+        self.at_line_start = True  # False while a print is halfway through a line
+
+    def write(self, text: str) -> int:
+        with self.lock:
+            if self.at_line_start:
+                self.out.write("\r\x1b[2K")  # the prompt line makes way
+            self.out.write(text)
+            if text:
+                self.at_line_start = text.endswith("\n")
+            if self.at_line_start:
+                self.out.write(self.prompt + self.typed)
+            self.out.flush()
+        return len(text)
+
+    def flush(self):
+        self.out.flush()
+
+    def raw(self, text: str):
+        # escape codes that don't move the prompt, like the status line
+        with self.lock:
+            self.out.write(text)
+            self.out.flush()
+
+    def redraw(self):
+        with self.lock:
+            if self.at_line_start:
+                self.out.write("\r\x1b[2K" + self.prompt + self.typed)
+                self.out.flush()
+
+    def set_prompt(self, prompt: str):
+        self.prompt = prompt
+        self.redraw()
+
+    def type(self, ch: str):
+        with self.lock:
+            self.typed += ch
+            self.out.write(ch)
+            self.out.flush()
+
+    def backspace(self):
+        with self.lock:
+            if self.typed:
+                self.typed = self.typed[:-1]
+                self.out.write("\b \b")
+                self.out.flush()
+
+    def submit(self) -> str:
+        # the typed line stays in the scrollback, a fresh prompt goes under it
+        with self.lock:
+            line, self.typed = self.typed, ""
+            self.out.write("\n" + self.prompt)
+            self.at_line_start = True
+            self.out.flush()
+        return line
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)  # encoding, fileno, isatty...
+
+
+# put in place of sys.stdout by main() once the status line is up
+out = PromptOut(sys.stdout)
+
 # the captcha waiting for the next line typed, if any
 captcha_answer: asyncio.Future | None = None
 
@@ -42,13 +146,15 @@ async def console_captcha_resolver(
     image = climage.convert(
         file, width=80, is_unicode=True, is_truecolor=True, is_256color=False
     )
-    await aprint(image)
-    await aprint(f"{error}\nPossible keys are: {keys}\nType the key and press Enter.")
+    print(image)
+    print(f"{error}\nPossible keys are: {keys}\nType the key and press Enter.")
     captcha_answer = asyncio.get_running_loop().create_future()
+    out.set_prompt(CAPTCHA_PROMPT)
     try:
         key = await captcha_answer
     finally:
         captcha_answer = None
+        out.set_prompt(PROMPT)
     print(f"You selected: {key}")
     return key.strip()
 
@@ -61,6 +167,102 @@ def on_event(kind: str, data):
             f"Now playing: {data['train_no']} {data['name']} [{data['stage']}]"
             f" ({data['seconds']:.1f} s)"
         )
+
+
+def mmss(seconds: float) -> str:
+    seconds = int(seconds)
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def status_text(engine: Engine) -> tuple[str, str]:
+    # fixed columns, the meter takes the spare width and VOL sits at the edge:
+    # PLAYING  12635  MS TPJ EXP          SHORTLY    PF 4   [=====-----]  0:06/0:12   VOL 80
+    width = shutil.get_terminal_size().columns - 1
+    vol = f"{'VOL ' + str(player.volume):>7}"
+
+    entry = engine.now_playing
+    if entry:
+        state = "PAUSED" if player.paused else "PLAYING"
+        total = entry["seconds"]
+        done = min(player.position() / 1000, total)
+        name_width = min(NAME_MAX, max(NAME_MIN, len(entry["name"])))
+        steps = width - FIXED_WIDTH - name_width
+        if steps < METER_MIN:  # narrow terminal, the name gives way first
+            name_width = max(6, name_width - (METER_MIN - steps))
+            steps = max(METER_MIN, width - FIXED_WIDTH - name_width)
+        filled = int(steps * done / total) if total else steps
+        meter = "[" + "=" * filled + "-" * (steps - filled) + "]"
+        stage = STAGE_LABELS.get(entry["stage"], entry["stage"].upper())
+        pf = engine.trains.get(entry["train_no"], {}).get("pf", "")
+        line = (
+            f"{state:<7}  {entry['train_no']:<5}  "
+            f"{entry['name'][:name_width]:<{name_width}}  {stage:<9}  "
+            f"{'PF ' + pf if pf else '':<6} {meter}  "
+            f"{mmss(done) + '/' + mmss(total):<9}  {vol}"
+        )
+        return state, line
+
+    if engine.paused:
+        state, line = "PAUSED", "PAUSED   queue held"
+    elif not engine.queue:
+        state, line = "IDLE", "IDLE     queue empty"
+    else:
+        nxt = min(engine.queue.values(), key=lambda e: (e["next_play"], e["priority"]))
+        wait = max(0, (nxt["next_play"] - datetime.datetime.now()).total_seconds())
+        state = "IDLE"
+        line = f"IDLE     next   {nxt['train_no']} {nxt['name']}  in {mmss(wait)}"
+    return state, line.ljust(width - len(vol)) + vol
+
+
+# the last row of the terminal is kept for the status line, the prompt sits
+# on the row above it and logs scroll above that
+
+
+def setup_status(*_):
+    rows = shutil.get_terminal_size().lines
+    # scroll region above the last row, setting it moves the cursor home
+    out.raw(f"\x1b[1;{rows - 1}r\x1b[{rows - 1};1H")
+    out.redraw()
+
+
+def draw_status(state: str, line: str):
+    size = shutil.get_terminal_size()
+    line = line[: size.columns - 1]
+    # only the state word is coloured, it always starts the line
+    line = STATE_COLOURS[state] + line[: len(state)] + "\x1b[0m" + line[len(state) :]
+    # save cursor, draw on the last row, put the cursor back where typing was
+    out.raw(f"\x1b7\x1b[{size.lines};1H\x1b[2K{line}\x1b8")
+
+
+def reset_status():
+    rows = shutil.get_terminal_size().lines
+    out.raw(f"\x1b[r\x1b[{rows};1H\x1b[2K")
+
+
+async def status_loop(engine: Engine):
+    while True:
+        try:
+            draw_status(*status_text(engine))
+        except Exception as e:
+            print(f"Status line failed: {e}")
+        await asyncio.sleep(STATUS_EVERY)
+
+
+def read_lines(loop: asyncio.AbstractEventLoop, lines: asyncio.Queue):
+    # typing is read key by key in its own thread: reading stdin through asyncio
+    # makes print fail with BlockingIOError, and keeping the line here lets the
+    # prompt be redrawn under new log lines without losing what was typed
+    while True:
+        key = read_key()
+        if key == "enter":
+            loop.call_soon_threadsafe(lines.put_nowait, out.submit())
+        elif key == "backspace":
+            out.backspace()
+        elif key == "\x04" and not out.typed:  # Ctrl+D on an empty line
+            loop.call_soon_threadsafe(lines.put_nowait, None)
+            return
+        elif len(key) == 1 and key.isprintable():
+            out.type(key)
 
 
 def find_station(text: str) -> tuple[str, str] | None:
@@ -140,12 +342,11 @@ def run_command(engine: Engine, cmd: str, arg: str):
         print(f"Unknown command: {cmd}, try help")
 
 
-async def command_loop(engine: Engine):
+async def command_loop(engine: Engine, lines: asyncio.Queue):
     while True:
-        try:
-            line = await ainput("captcha> " if captcha_answer else "> ")
-        except EOFError:
-            return
+        line = await lines.get()
+        if line is None:
+            return  # Ctrl+D
         line = line.strip()
         # a waiting captcha takes the line, the command prompt waits its turn
         if captcha_answer and not captcha_answer.done():
@@ -172,18 +373,35 @@ async def main():
     # if it's a code, use it, if it's a name, look its code up
     stn_code = station_name_code.get(picked, picked)
     if stn_code not in stations:
-        await aprint("Station not found")
+        print("\nStation not found")
         return
     stn_name = stations[stn_code]["name"]
 
     engine = Engine(stn_code, stn_name, console_captcha_resolver)
     engine.listeners.append(on_event)
-    await aprint(f"\nStation selected: {stn_name}. Type help for commands.")
+    # the blank line keeps this on screen once the last row goes to the status line
+    print(f"\nStation selected: {stn_name}. Type help for commands.\n")
 
-    run = asyncio.create_task(engine.run())
-    await command_loop(engine)
-    run.cancel()
-    player.stop()
+    loop = asyncio.get_running_loop()
+    lines = asyncio.Queue()
+    sys.stdout = sys.stderr = out
+    with terminal_keys():
+        setup_status()
+        if hasattr(signal, "SIGWINCH"):  # not on windows
+            loop.add_signal_handler(signal.SIGWINCH, setup_status)
+        # daemon, so a key read that's waiting doesn't hold up quitting
+        threading.Thread(target=read_lines, args=(loop, lines), daemon=True).start()
+
+        status = asyncio.create_task(status_loop(engine))
+        run = asyncio.create_task(engine.run())
+        try:
+            await command_loop(engine, lines)
+        finally:
+            run.cancel()
+            status.cancel()
+            player.stop()
+            reset_status()
+            sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
 
 
 if __name__ == "__main__":

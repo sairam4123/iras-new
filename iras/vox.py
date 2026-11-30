@@ -451,8 +451,8 @@ def fill_train_details(ann_hints: list[str], train: dict[str, Any]) -> list[str]
                         for train_single_digit in train["no"]
                     ]
                 )
-            elif key == "via":  # handle this special case
-                final_hints.extend([via_station for via_station in train["via"]])
+            elif isinstance(train[key], list):  # via stations, coach positions
+                final_hints.extend(train[key])
             elif key == "name":  # handle this special case
                 final_hints.append(
                     train["name"].lower()

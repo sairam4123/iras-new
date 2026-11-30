@@ -14,5 +14,5 @@ STAGES = {
     "departure": {"priority": 6, "plays": 2, "gap": 90, "repeat": 600},
     "departure_ready": {"priority": 2, "plays": 3, "gap": 0, "repeat": None},
     "no_info": {"priority": 7, "plays": 1, "gap": 0, "repeat": None},  # the easter egg
-    "coach_pos": {"priority": 5, "plays": 1, "gap": 0, "repeat": None},
+    "coach_pos": {"priority": 5, "plays": 1, "gap": 0, "repeat": 300},
 }

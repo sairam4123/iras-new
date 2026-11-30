@@ -569,6 +569,18 @@ no_info = {
 #     # "te": """ప్రయాణికుల దృష్టికి ఒక ముఖ్య గమనిక! రైలు నంబర్: {train[no]} {train[name]}; {train[src]} నుండి {train[via]} మీదుగా {train[dest]} వెళ్ళవలసిన రైలు, ప్లాట్‌ఫారమ్ సంఖ్య {train[pf]} పై నிலிபி உంచబడినది.""",
 # }
 
+# english only, {train[coach_pos]} is coach and position pairs, "S1", "1", "S2", "2"...
+coach_pos = {
+    "en": [
+        "{cache[attention]}",
+        "{cache[train_number]}",
+        "{train[no]}",
+        "{train[name]}",
+        "{cache[coach_position]}",
+        "{train[coach_pos]}",
+    ],
+}
+
 welcome = """
 {station[name]} welcomes you!
 """

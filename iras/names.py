@@ -66,9 +66,9 @@ LONGEST_TRAIN_WORDS = max(len(words) for words in TRAIN_WORDS)
 coach_pos_abbv = {
     "PWR": "P W R",
     "GN": "General Compartment",
-    "SLRD": "S L R D,",
+    "SLRD": "S L R D",
     "PC": "Pantry Car",
-    "GRD": "S L R D,",
+    "GRD": "S L R D",
 }
 
 # filled by load(), station code -> name
