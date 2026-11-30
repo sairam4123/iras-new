@@ -1,6 +1,6 @@
 import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -20,21 +20,40 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from iras import player
-from iras.build import TYPE_NAMES
+from iras import player, timing
 from iras.engine import Engine
 from iras.stages import STAGE_LABELS
 
+from .icons import icon, set_icon
+from .settings import SettingsDialog
 from .stations import station_name
 
 REFRESH_MS = 500  # progress bar and countdowns
 LOG_HEIGHT = 180  # px, the log panel when it's open
 LOG_LINES = 200  # same as engine.logs
+QUEUE_WIDTH = 340  # px, the queue sidebar when it opens
+ICON_SIZE = QSize(16, 16)
 
-TRAIN_COLUMNS = ["No.", "Name", "PF", "Time", "Stage"]
-QUEUE_COLUMNS = ["Train", "Name", "Stage", "Left", "Next", "Repeats"]
-NAME_COLUMN = 1  # the one that stretches, in both tables
-NEXT_COLUMN = 4  # queue countdown, redrawn every refresh
+BOARD_COLUMNS = [
+    "No.",
+    "Name",
+    "From",
+    "To",
+    "PF",
+    "Sch. arr",
+    "Exp. arr",
+    "Sch. dep",
+    "Exp. dep",
+    "Delay",
+    "Stage",
+    "",  # play / pause button
+]
+BOARD_NAME_COLUMN = 1
+PF_COLUMN = 4  # double click to set the platform
+PLAY_COLUMN = 11
+QUEUE_COLUMNS = ["Train", "Stage", "Left", "Next"]
+QUEUE_STAGE_COLUMN = 1
+QUEUE_NEXT_COLUMN = 3  # countdown, redrawn every refresh
 # long names and log lines get cut instead of widening the window
 FIT_WIDTH = QSizePolicy.Policy.Ignored
 
@@ -44,11 +63,13 @@ def mmss(seconds: float) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-def stage_label(stage: str) -> str:
+def stage_label(stage: str | None) -> str:
+    if not stage:
+        return ""
     return STAGE_LABELS.get(stage, stage.upper())
 
 
-def make_table(columns: list[str]) -> QTableWidget:
+def make_table(columns: list[str], stretch: int) -> QTableWidget:
     table = QTableWidget(0, len(columns), objectName="table")
     table.setHorizontalHeaderLabels(columns)
     table.verticalHeader().hide()
@@ -60,13 +81,17 @@ def make_table(columns: list[str]) -> QTableWidget:
     header.setHighlightSections(False)
     header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft)
     header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
+    header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
     return table
 
 
-def fill_row(table: QTableWidget, row: int, values: list[str]):
-    for col, value in enumerate(values):
-        table.setItem(row, col, QTableWidgetItem(value))
+def table_item(text: str, tip: str = "", editable=False) -> QTableWidgetItem:
+    item = QTableWidgetItem(text)
+    if tip:
+        item.setToolTip(tip)
+    if not editable:
+        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+    return item
 
 
 def card_with_header(title: str, *buttons) -> tuple[QFrame, QVBoxLayout]:
@@ -83,27 +108,48 @@ def card_with_header(title: str, *buttons) -> tuple[QFrame, QVBoxLayout]:
     return card, layout
 
 
+def icon_button(name: str, tip: str, text: str) -> QPushButton:
+    # icon only where there is one, the text where there isn't
+    btn = QPushButton(objectName="secondary", toolTip=tip)
+    btn.setIconSize(ICON_SIZE)
+    set_icon(btn, name, text)
+    return btn
+
+
 class Dashboard(QWidget):
     def __init__(self, engine: Engine, picker):
         super().__init__(objectName="dashboard")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)  # for the background
         self.engine = engine
         self.picker = picker  # the station picker, shown again to change station
-        self.train_rows: list[str] = []  # train no in each trains table row
+        self.board_rows: list[dict] = []  # board row in each trains table row
         self.queue_rows: list[dict] = []  # queue entry in each queue table row
+        self.play_buttons: dict[str, QToolButton] = {}  # train no -> its button
+        self.filling = False  # the board is being redrawn, not edited
+        self.paused_shown: bool | None = None  # what the pause button shows
+        self.settings_dialog = None
 
-        # station and fetching
+        # station, fetching, queue and settings
         self.station = QLabel(objectName="title")
         change_btn = QPushButton("Change station", objectName="secondary")
+        change_btn.setIcon(icon("station"))
+        change_btn.setIconSize(ICON_SIZE)
         change_btn.clicked.connect(self.change_station)
         self.fetch_status = QLabel(objectName="detail")
-        # wide enough for every countdown, so the button doesn't shift each second
+        # wide enough for every countdown, so the buttons don't shift each second
         self.fetch_status.setMinimumWidth(120)
         self.fetch_status.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        self.fetch_btn = QPushButton("Fetch now", objectName="secondary")
+        self.fetch_btn = icon_button("fetch", "Fetch now", "Fetch now")
         self.fetch_btn.clicked.connect(engine.fetch_now)
+        self.queue_btn = QPushButton(objectName="secondary", checkable=True)
+        self.queue_btn.setIcon(icon("queue"))
+        self.queue_btn.setIconSize(ICON_SIZE)
+        self.queue_btn.setToolTip("Show or hide the queue")
+        self.queue_btn.toggled.connect(self.show_queue_panel)
+        settings_btn = icon_button("settings", "Settings", "Settings")
+        settings_btn.clicked.connect(self.open_settings)
         top = QHBoxLayout()
         top.setSpacing(10)
         top.addWidget(self.station)
@@ -111,6 +157,8 @@ class Dashboard(QWidget):
         top.addStretch()
         top.addWidget(self.fetch_status)
         top.addWidget(self.fetch_btn)
+        top.addWidget(self.queue_btn)
+        top.addWidget(settings_btn)
 
         # now playing
         self.state = QLabel(objectName="state")
@@ -121,18 +169,21 @@ class Dashboard(QWidget):
         self.progress.setRange(0, 1000)
         self.elapsed = QLabel(objectName="detail")
         self.elapsed.setMinimumWidth(80)
-        self.pause_btn = QPushButton("Pause", objectName="secondary")
+        self.pause_btn = QPushButton(objectName="secondary")
+        self.pause_btn.setIconSize(ICON_SIZE)
         self.pause_btn.clicked.connect(self.toggle_pause)
-        skip_btn = QPushButton("Skip", objectName="secondary")
+        skip_btn = icon_button("skip", "Skip this announcement", "Skip")
         skip_btn.clicked.connect(engine.skip)
+        self.volume_icon = QLabel(objectName="detail")
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
         self.volume.setValue(player.volume)
         self.volume.setFixedWidth(120)
-        self.volume_label = QLabel(f"{player.volume}", objectName="detail")
+        self.volume_label = QLabel(objectName="detail")
         self.volume_label.setMinimumWidth(28)
         self.volume.valueChanged.connect(self.volume_moved)
         self.volume.sliderReleased.connect(self.apply_volume)
+        self.show_volume(player.volume)
 
         now_card = QFrame(objectName="card")
         row1 = QHBoxLayout()
@@ -147,7 +198,7 @@ class Dashboard(QWidget):
         row2.addWidget(self.pause_btn)
         row2.addWidget(skip_btn)
         row2.addSpacing(10)
-        row2.addWidget(QLabel("Volume", objectName="detail"))
+        row2.addWidget(self.volume_icon)
         row2.addWidget(self.volume)
         row2.addWidget(self.volume_label)
         layout = QVBoxLayout(now_card)
@@ -156,34 +207,39 @@ class Dashboard(QWidget):
         layout.addLayout(row1)
         layout.addLayout(row2)
 
-        # trains and queue side by side
-        self.announce_btn = QPushButton("Announce now", objectName="secondary")
-        self.announce_btn.setEnabled(False)
-        self.announce_btn.clicked.connect(self.announce_selected)
-        trains_card, layout = card_with_header("Trains", self.announce_btn)
-        self.trains_table = make_table(TRAIN_COLUMNS)
-        self.trains_table.itemSelectionChanged.connect(
-            lambda: self.announce_btn.setEnabled(self.selected_train() is not None)
+        # the whole board, the queue in a sidebar next to it
+        board_card, layout = card_with_header("Trains")
+        self.board_table = make_table(BOARD_COLUMNS, BOARD_NAME_COLUMN)
+        self.board_table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
+        self.board_table.horizontalHeader().setSectionResizeMode(
+            PLAY_COLUMN, QHeaderView.ResizeMode.Fixed
         )
-        self.trains_table.cellDoubleClicked.connect(lambda row, _: self.announce(row))
-        layout.addWidget(self.trains_table)
+        self.board_table.setColumnWidth(PLAY_COLUMN, 36)
+        self.board_table.itemChanged.connect(self.pf_edited)
+        # a fetch mid-edit would wipe what's being typed, so it waits for this
+        self.board_table.itemDelegate().closeEditor.connect(
+            lambda *_: QTimer.singleShot(0, lambda: self.show_board(self.engine.board))
+        )
+        layout.addWidget(self.board_table)
 
-        self.clear_btn = QPushButton("Clear", objectName="secondary")
-        self.clear_btn.setEnabled(False)
-        self.clear_btn.clicked.connect(engine.clear_queue)
-        queue_card, layout = card_with_header("Queue", self.clear_btn)
-        self.queue_table = make_table(QUEUE_COLUMNS)
+        clear_btn = icon_button("clear", "Clear the queue", "Clear")
+        clear_btn.clicked.connect(engine.clear_queue)
+        self.queue_card, layout = card_with_header("Queue", clear_btn)
+        self.queue_table = make_table(QUEUE_COLUMNS, QUEUE_STAGE_COLUMN)
         self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         layout.addWidget(self.queue_table)
 
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(12)
-        split.addWidget(trains_card)
-        split.addWidget(queue_card)
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(12)
+        self.split.addWidget(board_card)
+        self.split.addWidget(self.queue_card)
+        self.split.setStretchFactor(0, 1)  # the board takes what the window gains
 
         # log, collapsed it shows only the last line
-        self.log_btn = QToolButton(objectName="toggle")
+        self.log_btn = QToolButton(objectName="toggle", text="Log")
+        self.log_btn.setIconSize(QSize(12, 12))
+        self.log_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.log_btn.clicked.connect(self.toggle_log)
         self.last_log = QLabel(objectName="detail")
         self.last_log.setSizePolicy(FIT_WIDTH, QSizePolicy.Policy.Preferred)
@@ -212,7 +268,7 @@ class Dashboard(QWidget):
         layout.setSpacing(12)
         layout.addLayout(top)
         layout.addWidget(now_card)
-        layout.addWidget(split, 1)
+        layout.addWidget(self.split, 1)
         layout.addWidget(log_card)
 
         self.timer = QTimer(self)
@@ -222,8 +278,9 @@ class Dashboard(QWidget):
 
         engine.listeners.append(self.on_event)
         self.show_station()
-        self.show_trains(engine.trains)
+        self.show_board(engine.board)
         self.show_queue(engine.queue_list())
+        self.queue_btn.setChecked(True)
         self.refresh()
 
     # ---- engine events, they come in on the same loop as the window ----
@@ -232,8 +289,8 @@ class Dashboard(QWidget):
         if kind == "log":
             self.log_view.appendPlainText(data)
             self.last_log.setText(data)
-        elif kind == "trains":
-            self.show_trains(data)
+        elif kind == "board":
+            self.show_board(data)
         elif kind == "queue":
             self.show_queue(data)
         elif kind in ("now_playing", "fetching"):
@@ -245,48 +302,88 @@ class Dashboard(QWidget):
         self.station.setText(f"{name} ({self.engine.stn_code})")
         self.setWindowTitle(f"IRAS · {name}")
 
-    def show_trains(self, trains: dict[str, dict]):
+    def station_tip(self, stn_code: str) -> str:
+        stn = self.picker.stations.get(stn_code)
+        return station_name(stn) if stn else stn_code
+
+    def show_board(self, rows: list[dict]):
+        table = self.board_table
+        if table.state() == QAbstractItemView.State.EditingState:
+            return  # a platform is being typed, closeEditor redraws after
         selected = self.selected_train()
-        rows = sorted(trains.values(), key=lambda t: t["time"])
-        self.train_rows = [train["no"] for train in rows]
-        self.trains_table.setRowCount(len(rows))
-        for row, train in enumerate(rows):
-            fill_row(
-                self.trains_table,
-                row,
-                [
-                    train["no"],
-                    train["name"],
-                    train["pf"],
-                    f"{train['time']:%H:%M}",
-                    stage_label(TYPE_NAMES[train["stage"]]),
-                ],
-            )
-        # the table is rebuilt on every fetch, keep the same train selected
-        if selected in self.train_rows:
-            self.trains_table.selectRow(self.train_rows.index(selected))
+        now = datetime.datetime.now()
+        self.filling = True
+        self.board_rows = rows
+        self.play_buttons = {}
+        table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            pf = table_item(row["pf"], "Double click to set the platform", True)
+            if row["pf_set"]:
+                font = pf.font()
+                font.setBold(True)  # set by hand
+                pf.setFont(font)
+                pf.setToolTip("Set by hand, clear it to use etrain.info's")
+            values = [
+                table_item(row["no"]),
+                table_item(row["name"]),
+                table_item(row["src"], self.station_tip(row["src"])),
+                table_item(row["dest"], self.station_tip(row["dest"])),
+                pf,
+                table_item(row["sch_arr"] if row["sch_arr"] != "--" else "–"),
+                table_item(timing.clock_text(row["exp_arr"], now)),
+                table_item(row["sch_dep"] if row["sch_dep"] != "--" else "–"),
+                table_item(timing.clock_text(row["exp_dep"], now)),
+                table_item(timing.board_delay(row)),
+                table_item(stage_label(row["stage"])),
+                table_item(""),
+            ]
+            for col, item in enumerate(values):
+                table.setItem(i, col, item)
+            if row["stage"]:
+                btn = self.play_button(row["no"])
+                self.play_buttons[row["no"]] = btn
+                table.setCellWidget(i, PLAY_COLUMN, btn)
+            else:
+                table.removeCellWidget(i, PLAY_COLUMN)  # nothing to announce
+        self.filling = False
+        self.refresh_play_buttons()
+        # the table is redrawn on every fetch, keep the same train selected
+        numbers = [row["no"] for row in rows]
+        if selected in numbers:
+            table.selectRow(numbers.index(selected))
         else:
-            self.trains_table.clearSelection()
+            table.clearSelection()
+
+    def play_button(self, train_no: str) -> QToolButton:
+        btn = QToolButton(objectName="play")
+        btn.setIconSize(ICON_SIZE)
+        btn.setProperty("shown", None)  # set by refresh_play_buttons
+        btn.clicked.connect(lambda: self.play_clicked(train_no))
+        return btn
 
     def show_queue(self, entries: list[dict]):
         self.queue_rows = entries
         self.queue_table.setRowCount(len(entries))
-        for row, entry in enumerate(entries):
-            repeat = f"every {mmss(entry['repeat'])}" if entry["repeat"] else "–"
-            fill_row(
-                self.queue_table,
-                row,
-                [
-                    entry["train_no"],
-                    entry["name"],
-                    stage_label(entry["stage"]),
-                    str(entry["plays_left"]),
-                    "",  # filled by refresh_queue_times
-                    repeat,
-                ],
-            )
-        self.clear_btn.setEnabled(bool(entries))
+        for i, entry in enumerate(entries):
+            tip = entry["name"]
+            if entry["repeat"]:
+                tip += f", again every {mmss(entry['repeat'])}"
+            values = [
+                table_item(entry["train_no"], tip),
+                table_item(stage_label(entry["stage"]), tip),
+                table_item(str(entry["plays_left"])),
+                table_item(""),  # filled by refresh_queue_times
+            ]
+            for col, item in enumerate(values):
+                self.queue_table.setItem(i, col, item)
+        self.queue_btn.setText(f"Queue ({len(entries)})")
         self.refresh_queue_times()
+
+    def show_queue_panel(self, visible: bool):
+        self.queue_card.setVisible(visible)
+        if visible:
+            total = sum(self.split.sizes())
+            self.split.setSizes([max(0, total - QUEUE_WIDTH), QUEUE_WIDTH])
 
     # ---- redrawn every REFRESH_MS ----
 
@@ -331,21 +428,48 @@ class Dashboard(QWidget):
             self.state.setProperty("state", state.lower())
             self.state.style().unpolish(self.state)
             self.state.style().polish(self.state)
-        self.pause_btn.setText("Resume" if engine.paused else "Pause")
+        if self.paused_shown != engine.paused:
+            self.paused_shown = engine.paused
+            self.pause_btn.setText("")
+            if engine.paused:
+                set_icon(self.pause_btn, "play", "Resume")
+                self.pause_btn.setToolTip("Resume")
+            else:
+                set_icon(self.pause_btn, "pause", "Pause")
+                self.pause_btn.setToolTip("Pause")
+        self.refresh_play_buttons()
+
+    def refresh_play_buttons(self):
+        # pause on the train that's playing, play everywhere else
+        playing = self.engine.now_playing
+        playing_no = playing["train_no"] if playing else None
+        for train_no, btn in self.play_buttons.items():
+            if train_no != playing_no:
+                shown, name, text, tip = "play", "play", "▶", f"Play {train_no} now"
+            elif self.engine.paused:
+                shown, name, text, tip = "resume", "play", "▶", "Resume"
+            else:
+                shown, name, text, tip = "pause", "pause", "⏸", "Pause"
+            if btn.property("shown") == shown:
+                continue  # only touch the ones that changed
+            btn.setProperty("shown", shown)
+            btn.setText("")
+            set_icon(btn, name, text)
+            btn.setToolTip(tip)
 
     def refresh_queue_times(self):
         now = datetime.datetime.now()
         playing = self.engine.now_playing
         playing_key = playing["key"] if playing else None
-        for row, entry in enumerate(self.queue_rows):
+        for i, entry in enumerate(self.queue_rows):
             wait = (entry["next_play"] - now).total_seconds()
             if entry["key"] == playing_key:
                 text = "playing"
-            elif wait <= 0:
+            elif entry["key"] in self.engine.cut_in or wait <= 0:
                 text = "now"
             else:
                 text = mmss(wait)
-            self.queue_table.item(row, NEXT_COLUMN).setText(text)
+            self.queue_table.item(i, QUEUE_NEXT_COLUMN).setText(text)
 
     def refresh_fetch(self):
         engine = self.engine
@@ -367,8 +491,16 @@ class Dashboard(QWidget):
             self.engine.pause()
         self.refresh_now_playing()
 
-    def volume_moved(self, value: int):
+    def show_volume(self, value: int):
         self.volume_label.setText(f"{value}")
+        found = icon("muted" if value == 0 else "volume")
+        if found.isNull():
+            self.volume_icon.setText("Volume")
+        else:
+            self.volume_icon.setPixmap(found.pixmap(ICON_SIZE))
+
+    def volume_moved(self, value: int):
+        self.show_volume(value)
         # every change restarts the sound, so while dragging wait for the release
         if not self.volume.isSliderDown():
             self.apply_volume()
@@ -377,20 +509,31 @@ class Dashboard(QWidget):
         self.engine.set_volume(self.volume.value())
 
     def selected_train(self) -> str | None:
-        rows = self.trains_table.selectionModel().selectedRows()
-        if not rows or rows[0].row() >= len(self.train_rows):
+        rows = self.board_table.selectionModel().selectedRows()
+        if not rows or rows[0].row() >= len(self.board_rows):
             return None
-        return self.train_rows[rows[0].row()]
+        return self.board_rows[rows[0].row()]["no"]
 
-    def announce(self, row: int):
-        train_no = self.train_rows[row]
+    def play_clicked(self, train_no: str):
+        playing = self.engine.now_playing
+        if playing and playing["train_no"] == train_no:
+            self.toggle_pause()  # its own button pauses and resumes, not restarts
+        else:
+            self.play_train(train_no)
+            self.refresh_now_playing()
+
+    def play_train(self, train_no: str):
         if not self.engine.announce(train_no):
             self.engine.log(f"{train_no}: nothing to announce")
 
-    def announce_selected(self):
-        train_no = self.selected_train()
-        if train_no:
-            self.announce(self.train_rows.index(train_no))
+    def pf_edited(self, item: QTableWidgetItem):
+        if self.filling or item.column() != PF_COLUMN:
+            return
+        self.engine.set_pf(self.board_rows[item.row()]["no"], item.text())
+
+    def open_settings(self):
+        self.settings_dialog = SettingsDialog(self, self.engine)
+        self.settings_dialog.open()  # a sheet, doesn't block the loop like exec()
 
     def change_station(self):
         self.picker.show()
@@ -414,7 +557,11 @@ class Dashboard(QWidget):
     def show_log(self, visible: bool):
         self.log_view.setVisible(visible)
         self.last_log.setVisible(not visible)  # the panel shows it already
-        self.log_btn.setText("▾  Log" if visible else "▸  Log")
+        found = icon("open" if visible else "closed")
+        if found.isNull():
+            self.log_btn.setText("▾  Log" if visible else "▸  Log")
+        else:
+            self.log_btn.setIcon(found)
         if visible:
             bar = self.log_view.verticalScrollBar()
             bar.setValue(bar.maximum())

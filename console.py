@@ -10,8 +10,7 @@ import climage
 from fuzzywuzzy import process
 
 from autocomplete import autocomplete, read_key, terminal_keys
-from iras import ROOT, build, player
-from iras.build import TYPE_NAMES
+from iras import ROOT, build, player, settings, timing
 from iras.engine import Engine
 from iras.stages import STAGE_LABELS
 
@@ -33,14 +32,17 @@ STATE_COLOURS = {
 }
 
 HELP = """Commands:
-  trains              trains being announced
+  trains              every train on the board, * = platform set by hand
   queue               what plays next
   skip                stop the current announcement
   pause / resume      hold and continue playback
   fetch               fetch trains now
   clear               empty the queue
   vol [0-100]         show or set the volume
-  announce <train>    play a train's announcement next
+  announce <train>    play a train now, what was playing goes again after
+  pf <train> [pf]     set a train's platform, leave it out to clear
+  ignore [word]       list ignored train words, or switch one on/off
+  ignore remove <w>   forget an ignored word
   log [n]             last n log lines (20)
   station <name>      switch station, name or code
   help                this
@@ -261,14 +263,48 @@ def find_station(text: str) -> tuple[str, str] | None:
 
 
 def show_trains(engine: Engine):
-    if not engine.trains:
-        print("No trains being announced.")
+    if not engine.board:
+        print("No trains on the board.")
         return
-    for train in sorted(engine.trains.values(), key=lambda t: t["time"]):
+    # 12635  VAIGAI EXPRESS        MS → MDU    PF 5*  arr 18:05 / 18:05  dep ...
+    now = datetime.datetime.now()
+    for row in engine.board:
+        sch_arr = row["sch_arr"] if row["sch_arr"] != "--" else "–"
+        sch_dep = row["sch_dep"] if row["sch_dep"] != "--" else "–"
+        pf = row["pf"] + ("*" if row["pf_set"] else "")
+        stage = STAGE_LABELS.get(row["stage"], "") if row["stage"] else ""
         print(
-            f"{train['no']:>6}  {train['name']:<32} PF {train['pf']:<3}"
-            f" {train['time']:%H:%M}  {TYPE_NAMES[train['stage']]}"
+            f"{row['no']:>6}  {row['name'][:24]:<24} "
+            f"{row['src'] + ' → ' + row['dest']:<12} PF {pf:<4} "
+            f"arr {sch_arr:>5} / {timing.clock_text(row['exp_arr'], now):<5}  "
+            f"dep {sch_dep:>5} / {timing.clock_text(row['exp_dep'], now):<5}  "
+            f"{timing.board_delay(row):<16} {stage}"
         )
+
+
+def show_ignored():
+    words = [
+        f"{word} {'on' if on else 'off'}"
+        for word, on in settings.IGNORED_TRAINS.items()
+    ]
+    print("Ignored train words: " + (", ".join(words) or "none"))
+
+
+def ignore_command(engine: Engine, arg: str):
+    words = dict(settings.IGNORED_TRAINS)
+    action, _, word = arg.upper().partition(" ")
+    if not arg:
+        show_ignored()
+        return
+    if action == "REMOVE":
+        if words.pop(word.strip(), None) is None:
+            print(f"{word.strip()} isn't in the list.")
+            return
+    else:
+        word = arg.upper().strip()
+        words[word] = not words.get(word, False)  # a new word starts ignored
+    engine.set_ignored(words)
+    show_ignored()
 
 
 def show_queue(engine: Engine):
@@ -315,6 +351,14 @@ def run_command(engine: Engine, cmd: str, arg: str):
     elif cmd == "announce":
         if not engine.announce(arg):
             print(f"No announcement for train {arg}, see trains.")
+    elif cmd == "pf":
+        train_no, _, pf = arg.partition(" ")
+        if not any(row["no"] == train_no for row in engine.board):
+            print("Usage: pf <train on the board> [platform]")
+            return
+        engine.set_pf(train_no, pf)
+    elif cmd == "ignore":
+        ignore_command(engine, arg)
     elif cmd == "log":
         n = int(arg) if arg.isdigit() else 20
         print("\n".join(list(engine.logs)[-n:]))

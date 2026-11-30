@@ -125,4 +125,10 @@ def theme_stylesheet(t: dict) -> str:
         border-radius: 7px; padding: 4px; font-family: Menlo; font-size: 12px;
     }}
     QLabel#captcha_error {{ color: {t["text"]}; font-size: 13px; font-weight: 600; }}
+    QPushButton#secondary:checked {{ background: {t["highlight"]}; }}
+    QToolButton#play {{
+        background: transparent; border: none; border-radius: 6px; padding: 2px;
+    }}
+    QToolButton#play:hover {{ background: {t["highlight"]}; }}
+    QCheckBox {{ color: {t["text"]}; font-size: 13px; }}
     """

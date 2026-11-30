@@ -27,6 +27,37 @@ def parse_day_time(
     )
 
 
+def delay_text(delay: str) -> str:
+    # etrain.info gives "RT" (right time) or how late as "HH:MM"
+    if not delay or delay == "RT":
+        return "On time"
+    try:
+        hr, min_ = (int(part) for part in delay.split(":"))
+    except ValueError:
+        return delay  # something new, show it as it is
+    if not hr and not min_:
+        return "On time"
+    if not hr:
+        return f"{min_} min late"
+    if not min_:
+        return f"{hr} h late"
+    return f"{hr} h {min_} min late"
+
+
+def clock_text(when: datetime.datetime | None, cur_time: datetime.datetime) -> str:
+    # the date only when it isn't today, a late night train can run into tomorrow
+    if when is None:
+        return "–"
+    if when.date() == cur_time.date():
+        return f"{when:%H:%M}"
+    return f"{when:%H:%M} ({when.day} {when:%b})"
+
+
+def board_delay(row: dict) -> str:
+    # how late it arrives, or leaves for trains that start here
+    return delay_text(row["arr_delay"] if row["exp_arr"] else row["dep_delay"])
+
+
 def parse_arrdep_time(
     train, cur_time: datetime.datetime
 ) -> tuple[datetime.datetime | None, datetime.datetime | None]:
