@@ -194,14 +194,7 @@ async def main(
 
                 via_stns = names.build_via_stations(schedule, stn_code)
                 print("Via stations codes:", via_stns)
-                via_stns = [
-                    names.replace_abbvs(
-                        names.station_map.get(code, code), names.station_abbvs
-                    )
-                    .strip()
-                    .lower()
-                    for code in via_stns
-                ]
+                via_stns = [names.spoken_station(code) for code in via_stns]
                 print("Via stations:", via_stns)
                 train_info["train"]["via"] = via_stns
 

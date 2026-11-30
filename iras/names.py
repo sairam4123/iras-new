@@ -4,34 +4,64 @@ import json
 from . import ROOT
 
 STATION_FILE = ROOT / "stations.json"
+STATIONS_GEO_PATH = ROOT / "dataset" / "station" / "stations_geo.json"
 NSG_DATA_PATH = ROOT / "dataset" / "station" / "nsg_data.json"
 
-abbvs = {
-    " VANDE BHARAT ": " VANDE BHARAT EXPRESS ",
-    " VB EXP ": " VANDE BHARAT EXPRESS ",
-    " JS ": " JAN SHATABDI ",
-    " SF ": " Superfast ",
-    " EX ": " Express ",
-    " SPL ": " Special ",
-    " LOCAL ": " LOCAL ",
-    " EXP ": " Express ",
-    " SMPRK KRNTI ": " SAMPRAK KRANTI ",
-    " PCET ": " PARCEL CARGO EXPRESS TRAIN ",
-    " SEMI ": " SEMI FAST ",
-    " FAST ": " FAST local train ",
+# station name words, "MANGALORE CNTL" -> "Mangalore Central"
+NAME_ABBREVIATIONS = {
+    "JN": "Junction",
+    "JN.": "Junction",
+    "J": "Junction",
+    "CNTL": "Central",
+    "CANTT": "Cantonment",
+    "CANT": "Cantonment",
+    "RD": "Road",
+    "HLT": "Halt",
+    "H": "Halt",
+    "NRTH": "North",
+    "STH": "South",
+    "CY": "City",
+    "TERM": "Terminus",
+    "NGR": "Nagar",
+    "MTYR": "Martyr",
+    "KSR": "KSR",
+    "BG": "BG",
+    "RRTS": "RRTS",
 }
 
-station_abbvs = {
-    " JN": "",  # remove it to improve stn name performance
-    " CNTL": " CENTRAL",
-    " Cantt": " CANTONMENT",
-    " Cant": " CANTONMENT",
-    " RD": " ROAD",
-    " JN.": "",  # temp remove it to improve stn name performance
-    " HLT": " HALT",
-    " NRTH": " NORTH",
-    " STH": " SOUTH",
+# never spoken, in any language
+DROP_WORDS = {"junction"}
+
+# spoken station names that beat wikidata, for labels that are wrong to say out loud
+SPOKEN_NAMES = {
+    "SBC": "KSR Bengaluru City",
+    "VGLJ": "Veerangana Laxmibai Jhansi",
+    "STM": "Saint Thomas Mount",
+    "GOC": "Ponmalai",
+    "UBL": "Shree Siddharoodha Swamiji Hubballi",
+    "GVN": "Rajahmundry",
+    "TUNI": "Tuni",
+    "BAP": "Belapur",
+    "DDU": "Pandit Deen Dayal Upadhyaya",
+    "DADN": "Doctor Ambedkar Nagar",
 }
+
+# train name words, matched as whole words, longest first
+TRAIN_WORDS = {
+    ("VANDE", "BHARAT", "EXP"): "vande bharat express",
+    ("VANDE", "BHARAT"): "vande bharat express",
+    ("VB", "EXP"): "vande bharat express",
+    ("SMPRK", "KRNTI"): "sampark kranti",
+    ("JS",): "jan shatabdi",
+    ("SF",): "superfast",
+    ("EX",): "express",
+    ("EXP",): "express",
+    ("SPL",): "special",
+    ("PCET",): "parcel cargo express train",
+    ("SEMI",): "semi fast",
+    ("FAST",): "fast local train",
+}
+LONGEST_TRAIN_WORDS = max(len(words) for words in TRAIN_WORDS)
 
 coach_pos_abbv = {
     "PWR": "P W R",
@@ -41,60 +71,62 @@ coach_pos_abbv = {
     "GRD": "S L R D,",
 }
 
-# filled by load(), station code -> spoken name
-station_map: dict[str, str] = {}
-ann_station_map: dict[str, str] = {}
+# filled by load(), station code -> name
+etrain_names: dict[str, str] = {}
+geo_names: dict[str, str] = {}
 nsg_data: dict[str, int] = {}
 
 
 def load():
-    global station_map, ann_station_map, nsg_data
-    station_map = json.loads(STATION_FILE.read_text())
-    station_map = {
-        std_c: replace_abbvs(sta["name"]) for std_c, sta in station_map.items()
-    }
-    ann_station_map = {
-        std_c: replace_abbvs(sta, station_abbvs) for std_c, sta in station_map.items()
+    global etrain_names, geo_names, nsg_data
+    stations = json.loads(STATION_FILE.read_text())
+    etrain_names = {code: sta["name"] for code, sta in stations.items()}
+    stations_geo = json.loads(STATIONS_GEO_PATH.read_text())
+    geo_names = {
+        code: sta["display_name"]
+        for code, sta in stations_geo.items()
+        if sta.get("display_name")
     }
     nsg_data = json.loads(NSG_DATA_PATH.read_text())
 
 
-def replace_stn_names(_str: str) -> str:
-    str_list = _str.split(" ")
-    for index, str_ in enumerate(str_list):
-        if str_ in ann_station_map:
-            str_list[index] = ann_station_map[str_].lower()
-    return " ".join(str_list)
+def expand_name(name: str) -> str:
+    # "MANGALORE CNTL" -> "Mangalore Central", "Kota Junction" -> "Kota"
+    words = []
+    for word in name.replace("-", " ").split():
+        word = NAME_ABBREVIATIONS.get(word.upper(), word)
+        if word.lower() not in DROP_WORDS:
+            words.append(word)
+    return " ".join(words)
 
 
-def replace_abbvs(_str: str, abbvs_: dict[str, str] | None = None) -> str:
-    abbvs_ = abbvs_ or abbvs
-    res = _str
-    for abbv in abbvs_:
-        res = res.replace(abbv.lower(), abbvs_[abbv].lower())
-        res = res.replace(abbv.upper(), abbvs_[abbv].lower())
-    return res
+def spoken_station(code: str) -> str:
+    # override, then wikidata, then etrain.info's name, else the text we were given
+    name = SPOKEN_NAMES.get(code) or geo_names.get(code) or etrain_names.get(code, code)
+    return expand_name(name).lower()
 
 
-def format_train_name(train_name: str):
-    src, *dest, name = train_name.strip().split(" ")
-    mid = dest
-    if "-" in src:
-        src, dest = src.split("-")  # handles SRC-DEST
-    elif len(dest) == 0:
-        dest = ""
-    elif len(dest) == 1 and len(mid) == 1:
-        dest = dest[0]
-        mid = mid[0]
-
-    elif len(dest) >= 2 and len(mid) >= 2:
-        dest = " ".join(dest)
-        mid = " ".join(mid)
-    if mid == dest:
-        return replace_stn_names(replace_abbvs(f"{src} {dest} {name} ")).strip()
-    return replace_stn_names(
-        replace_abbvs(f"{src} {dest} {' '.join(mid)} {name} ")
-    ).strip()
+def spoken_train_name(train_name: str) -> str:
+    # "MS QLN EXP" -> "chennai egmore kollam express"
+    words = train_name.replace("-", " ").upper().split()
+    spoken = []
+    i = 0
+    while i < len(words):
+        for size in range(LONGEST_TRAIN_WORDS, 0, -1):
+            key = tuple(words[i : i + size])
+            if key in TRAIN_WORDS:
+                spoken.append(TRAIN_WORDS[key])
+                i += size
+                break
+        else:
+            # train words go first, so "SPL" is special and not a station
+            word = words[i]
+            if word in etrain_names:
+                spoken.append(spoken_station(word))
+            else:
+                spoken.append(expand_name(word).lower())
+            i += 1
+    return " ".join(word for word in spoken if word)
 
 
 def build_train_metadata(train, arr_time, dep_time):
@@ -102,9 +134,9 @@ def build_train_metadata(train, arr_time, dep_time):
         "train": (
             {
                 "no": train["train_no"],
-                "name": format_train_name(train["train_name"] + " "),
-                "src": replace_abbvs(replace_stn_names(train["src"] + " ")).strip(),
-                "dest": replace_abbvs(replace_stn_names(train["dest"] + " ")).strip(),
+                "name": spoken_train_name(train["train_name"]),
+                "src": spoken_station(train["src"]),
+                "dest": spoken_station(train["dest"]),
                 "pf": train["tt_pf"],
             }
             | (
@@ -130,16 +162,13 @@ def build_train_metadata(train, arr_time, dep_time):
 
 
 def update_station_map_with(schedule):
-    global station_map
-    station_map = json.loads(STATION_FILE.read_text())
-    station_map.update(
+    # remember stations seen in train schedules, for codes in later train names
+    stations = json.loads(STATION_FILE.read_text())
+    stations.update(
         {sta["code"]: {"code": sta["code"], "name": sta["name"]} for sta in schedule}
     )
-    STATION_FILE.write_text(json.dumps(station_map))
-    station_map = json.loads(STATION_FILE.read_text())
-    station_map = {
-        std_c: replace_abbvs(sta["name"]) for std_c, sta in station_map.items()
-    }
+    STATION_FILE.write_text(json.dumps(stations))
+    etrain_names.update({sta["code"]: sta["name"] for sta in schedule})
 
 
 def build_via_stations(schedule: list, curr: str, n_via=5) -> list[str]:

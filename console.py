@@ -12,6 +12,7 @@ from tqdm import tqdm
 
 from autocomplete import autocomplete
 from iras.build import TYPES, coach_pos_main
+from iras.vox import load_audio
 from player import main as player_main
 
 station_name = "Tambaram"
@@ -238,7 +239,7 @@ async def play_announcements():
                 )
                 continue
 
-            ann_seg: AudioSegment = AudioSegment.from_file(ann_file)
+            ann_seg: AudioSegment = load_audio(ann_file)
             print(
                 f"Playing announcement: {ann_file} - {len(ann_seg) / 1000:.2f} seconds long"
             )

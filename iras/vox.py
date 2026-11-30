@@ -6,6 +6,7 @@ from typing import Any
 from pydub.silence import detect_leading_silence
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import pydub
 from pydub.effects import speedup
 
@@ -179,13 +180,21 @@ num_map_digits = {
 }
 
 
+def load_audio(fp: Path) -> pydub.AudioSegment:
+    # a path makes ffmpeg share the terminal, and loads running side by side
+    # leave it in raw mode (the captcha prompt then never sees Enter).
+    # no format, ffmpeg works it out, some .wav sounds are really mp3
+    with open(fp, "rb") as f:
+        return pydub.AudioSegment.from_file(f)
+
+
 def load_single_file(task):
     """Worker function that handles exactly one MP3 file."""
     lang, ann_fp = task
     key = ann_fp.stem
 
     # Each file loads independently and safely saves to its spot
-    CACHE[lang][key] = pydub.AudioSegment.from_file(ann_fp, format="mp3")
+    CACHE[lang][key] = load_audio(ann_fp)
 
 
 def load_cached_ann(lang: str, ann_hint: str):
@@ -205,7 +214,7 @@ def load_cached_ann(lang: str, ann_hint: str):
             raise ValueError(
                 f"No cached audio found for key: {key} in cache: {cache_name}"
             )
-        CACHE[cache_name][key] = pydub.AudioSegment.from_file(ann_fp, format="mp3")
+        CACHE[cache_name][key] = load_audio(ann_fp)
 
 
 def build_cache_texts():
@@ -325,7 +334,7 @@ def stitch_announcement(ann_hints: list[str], lang: str) -> pydub.AudioSegment |
                         f"Found existing cached audio file for {key} in {cache_name}, loading..."
                     )
                     try:
-                        segment = pydub.AudioSegment.from_file(ann_fp, format="mp3")
+                        segment = load_audio(ann_fp)
                         CACHE[cache_name][key] = segment
                     except Exception as e:
                         print(
@@ -357,7 +366,7 @@ def stitch_announcement(ann_hints: list[str], lang: str) -> pydub.AudioSegment |
                         f"Found existing cached audio file for {ann_hint} with key: {key}, loading..."
                     )
                     try:
-                        segment = pydub.AudioSegment.from_file(ann_fp, format="mp3")
+                        segment = load_audio(ann_fp)
                         CACHE[lang][key] = segment
                     except Exception as e:
                         print(

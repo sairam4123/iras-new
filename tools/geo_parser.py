@@ -9,6 +9,8 @@ import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
+from iras.names import NAME_ABBREVIATIONS
+
 from .etrain_adapter import ETrainAdapter
 
 STATIONS_FILE = Path("stations.json")
@@ -53,26 +55,6 @@ RENAMED_CODES = {
 # renames are also found automatically, see find_renames
 RENAME_MAX_KM = 0.6
 
-# words in etrain.info / datameet names spelled out for display
-NAME_ABBREVIATIONS = {
-    "JN": "Junction",
-    "JN.": "Junction",
-    "CNTL": "Central",
-    "CANTT": "Cantonment",
-    "CANT": "Cantonment",
-    "RD": "Road",
-    "HLT": "Halt",
-    "H": "Halt",
-    "NRTH": "North",
-    "STH": "South",
-    "CY": "City",
-    "TERM": "Terminus",
-    "NGR": "Nagar",
-    "MTYR": "Martyr",
-    "KSR": "KSR",
-    "BG": "BG",
-    "RRTS": "RRTS",
-}
 
 # State / UT names as they appear in Admin2.dbf -> vehicle registration code
 STATE_CODES = {

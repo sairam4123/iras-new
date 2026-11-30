@@ -75,7 +75,7 @@ def load():
     vox.load()
     ANNOUNCEMENTS_PATH.mkdir(parents=True, exist_ok=True)
     intro_sounds = {
-        file: pydub.AudioSegment.from_file(INTRO_SOUNDS_FOLDER / file)
+        file: vox.load_audio(INTRO_SOUNDS_FOLDER / file)
         for file, _, _ in INTROS.values()
     }
 
@@ -107,7 +107,7 @@ async def coach_pos_main(
         {
             "train": {
                 "no": train_correct_number,
-                "name": names.replace_abbvs(train_name).lower(),
+                "name": names.spoken_train_name(train_name),
                 "coach_pos": coach_pos_str,
             }
         }
