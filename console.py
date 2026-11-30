@@ -127,7 +127,9 @@ async def fetch_announcements():
                 ann_type == TYPES["arrival"] or ann_type == TYPES["departure"]
             ):  # coach position announcements
                 coach_pos_announcement = await coach_pos_main(
-                    train_no, train_info["train"]["name"]
+                    train_no,
+                    train_info["train"]["name"],
+                    captcha_resolver=async_console_captcha_resolver,
                 )
                 heapq.heappush(
                     ANNOUNCEMENTS,
@@ -220,6 +222,7 @@ async def play_announcements():
                 print(
                     f"Reset times played for this train and announcement type [Type: {ann_type}] [Train No: {train_no}] | [Last Announcement Type: {last_ann_type}] | Last played {(current_time - last_played_time).total_seconds()} seconds ago. | Cooldown: {cooldown_time} seconds | Burst Cooldown: {burst_cooldown_time} seconds"
                 )
+                times_played = 0
             elapsed = (
                 (current_time - last_played_burst_time).total_seconds()
                 if last_played_burst_time is not None
