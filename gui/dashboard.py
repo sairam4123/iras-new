@@ -133,10 +133,12 @@ class Dashboard(QWidget):
 
         # station, fetching, queue and settings
         self.station = QLabel(objectName="title")
-        change_btn = QPushButton("Change station", objectName="secondary")
-        change_btn.setIcon(icon("station"))
-        change_btn.setIconSize(ICON_SIZE)
-        change_btn.clicked.connect(self.change_station)
+        back_btn = QPushButton("Back", objectName="secondary")
+        back_btn.setToolTip("Back to the station map")
+        back_btn.setIcon(icon("back"))
+        back_btn.setIconSize(ICON_SIZE)
+        back_btn.clicked.connect(self.go_back)
+        self.picker.on_close = self.picker_closed
         self.fetch_status = QLabel(objectName="detail")
         # wide enough for every countdown, so the buttons don't shift each second
         self.fetch_status.setMinimumWidth(120)
@@ -155,7 +157,7 @@ class Dashboard(QWidget):
         top = QHBoxLayout()
         top.setSpacing(10)
         top.addWidget(self.station)
-        top.addWidget(change_btn)
+        top.addWidget(back_btn)
         top.addStretch()
         top.addWidget(self.fetch_status)
         top.addWidget(self.fetch_btn)
@@ -591,19 +593,29 @@ class Dashboard(QWidget):
     def close_settings(self):
         self.pages.setCurrentWidget(self.main_page)
 
-    def change_station(self):
+    def go_back(self):
+        # the map takes the dashboard's place, the announcements carry on until
+        # another station is picked
+        self.picker.setGeometry(self.geometry())
         self.picker.show()
         self.picker.raise_()
         self.picker.activateWindow()
+        self.hide()
+
+    def picker_closed(self):
+        # picked or closed without picking, the dashboard comes back where the map was
+        if self.isHidden():
+            self.setGeometry(self.picker.geometry())
+            self.show()
+            self.raise_()
+            self.activateWindow()
 
     def pick_station(self, stn_code: str, stn_name: str):
         # the picker calls this once the dashboard is up
-        self.picker.close()
         if stn_code != self.engine.stn_code:
             self.engine.set_station(stn_code, stn_name)
             self.show_station()
-        self.raise_()
-        self.activateWindow()
+        self.picker.close()  # picker_closed shows the dashboard again
 
     # ---- log panel ----
 

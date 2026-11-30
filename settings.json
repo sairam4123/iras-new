@@ -1,0 +1,41 @@
+{
+  "stages": {
+    "arrival": {
+      "priority": 5,
+      "plays": 2,
+      "gap": 60,
+      "repeat": 150
+    },
+    "arrival_middle": {
+      "priority": 5,
+      "plays": 2,
+      "gap": 60,
+      "repeat": 150
+    },
+    "arrival_on": {
+      "priority": 1,
+      "plays": 3,
+      "gap": 10,
+      "repeat": 70
+    },
+    "arrival_on_middle": {
+      "priority": 1,
+      "plays": 3,
+      "gap": 5,
+      "repeat": 70
+    }
+  },
+  "intros": {
+    "train": [
+      "chimes.wav",
+      2,
+      5
+    ],
+    "coach_pos": [
+      "chimes.wav",
+      2,
+      0
+    ]
+  },
+  "volume": 5
+}

@@ -1,11 +1,12 @@
 import asyncio
+import sys
 import traceback
 
 import qasync
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from iras import ROOT, build, player
+from iras import FROZEN, ROOT, build, player
 from iras.engine import Engine
 
 from .captcha import ask_captcha
@@ -13,13 +14,17 @@ from .dashboard import Dashboard
 from .map_picker import MapPicker
 from .stations import load_map_layers, load_stations
 
-ICON_FILE = ROOT / "assets" / "icon.png"  # the train from assets/logo.png
+# the train from assets/logo.png, on a rounded tile with the margin macOS icons have
+ICON_FILE = ROOT / "assets" / "icon.png"
 
 
 async def main():
     app = QApplication.instance()
     app.setApplicationName("IRAS")
-    app.setWindowIcon(QIcon(str(ICON_FILE)))  # every window and the Dock
+    if not (FROZEN and sys.platform == "darwin"):
+        # a built Mac app has the bundle's icon in the Dock, setting one here
+        # would swap it for this file once the app is open
+        app.setWindowIcon(QIcon(str(ICON_FILE)))
     # main ends on its own once the last window closes, Qt quitting the loop
     # first would cut it short
     app.setQuitOnLastWindowClosed(False)
@@ -58,7 +63,6 @@ async def main():
     engine = Engine(stn_code, stn_name, captcha_resolver)
     dashboard = Dashboard(engine, picker)
     picker.on_pick = dashboard.pick_station
-    picker.setWindowTitle("IRAS · Change station")
     dashboard.resize(1200, 800)
     dashboard.show()  # before the picker closes, or it counts as the last window
     picker.close()

@@ -614,6 +614,7 @@ class MapPicker(QWidget):
         super().__init__()
         self.stations = stations
         self.on_pick = on_pick  # called with (stn_code, stn_name)
+        self.on_close = None  # called as it closes, None leaves closing to the app
         self.results: list[str] = []
         self.selected: str | None = None
 
@@ -717,6 +718,13 @@ class MapPicker(QWidget):
         super().resizeEvent(event)
         self.view.setGeometry(self.rect())
         self.place_overlays()
+
+    def closeEvent(self, event):
+        if self.on_close:
+            # before it hides, so a window that comes back in its place keeps
+            # it from counting as the last one and quitting the app
+            self.on_close()
+        super().closeEvent(event)
 
     def place_overlays(self):
         w, h = self.width(), self.height()
