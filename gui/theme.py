@@ -62,6 +62,8 @@ def theme_stylesheet(t: dict) -> str:
         background: {t["highlight"]}; color: {t["text"]};
     }}
     QLabel#title {{ color: {t["text"]}; font-size: 18px; font-weight: 600; }}
+    QLabel#brand {{ color: {t["text"]}; font-size: 17px; font-weight: 800; }}
+    QLabel#brand_note {{ color: {t["muted"]}; font-size: 11px; }}
     QLabel#detail {{ color: {t["muted"]}; font-size: 13px; }}
     QPushButton#primary {{
         background: {t["accent"]}; color: {t["accent_text"]}; border: none;

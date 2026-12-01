@@ -1,4 +1,5 @@
 import base64
+import functools
 from io import BufferedRandom, BufferedWriter, BytesIO
 import json
 import os
@@ -8,6 +9,11 @@ from typing import Literal
 # grpc reads this on import, its default resolver takes forever before the
 # first announcement starts
 os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
+# pydub starts ffmpeg with fork(), holding the GIL, and grpc's fork hook then
+# waits for its own threads, which are waiting for the GIL. everything, the
+# window too, stalls ~60s until grpc gives up. ffmpeg never uses grpc, the hook
+# isn't needed
+os.environ.setdefault("GRPC_ENABLE_FORK_SUPPORT", "0")
 
 import google.cloud.texttospeech as tts  # noqa: E402
 
@@ -29,7 +35,9 @@ def get_service_account_info_path() -> dict:
         return json.load(f)
 
 
+@functools.cache
 def get_speech_client() -> tts.TextToSpeechClient:
+    # one for the whole run, each new one is another grpc channel to set up.
     # the environment's key wins, so a key can be given without a file
     if "GEN_LANG_JSON_KEY" in os.environ:
         info = get_service_account_info()
@@ -44,7 +52,9 @@ def get_speech_client() -> tts.TextToSpeechClient:
 VOICE_MODEL = "Wavenet"  # Standard, Wavenet, Chirp3
 
 
+@functools.cache
 def select_voice_people(lang: str) -> dict[str, tts.Voice]:
+    # the voice list doesn't change while running, asked for once per language
     # speech_client = tts.TextToSpeechClient.from_service_account_json(os.environ["GEN_LANG_JSON"])
     speech_client = get_speech_client()
 

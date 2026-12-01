@@ -202,8 +202,11 @@ def status_text(engine: Engine) -> tuple[str, str]:
         state, line = "PAUSED", "PAUSED   queue held"
     elif not engine.queue:
         state, line = "IDLE", "IDLE     queue empty"
+    elif not any(e["ann_file"] for e in engine.queue.values()):
+        state, line = "IDLE", "IDLE     making the announcements"
     else:
-        nxt = min(engine.queue.values(), key=lambda e: (e["next_play"], e["priority"]))
+        ready = [e for e in engine.queue.values() if e["ann_file"]]
+        nxt = min(ready, key=lambda e: (e["next_play"], e["priority"]))
         wait = max(0, (nxt["next_play"] - datetime.datetime.now()).total_seconds())
         state = "IDLE"
         line = f"IDLE     next   {nxt['train_no']} {nxt['name']}  in {mmss(wait)}"
@@ -281,6 +284,8 @@ def show_trains(engine: Engine):
         sch_dep = row["sch_dep"] if row["sch_dep"] != "--" else "–"
         pf = row["pf"] + ("*" if row["pf_set"] else "")
         stage = STAGE_LABELS.get(row["stage"], "") if row["stage"] else ""
+        if row["building"]:
+            stage += " (making)"  # its announcement isn't ready yet
         print(
             f"{row['no']:>6}  {row['name'][:24]:<24} "
             f"{row['src'] + ' → ' + row['dest']:<12} PF {pf:<4} "
@@ -407,9 +412,12 @@ def show_queue(engine: Engine):
         aged = aged_priority(entry, now)
         if aged != entry["priority"]:
             priority = f"priority {aged} ({entry['priority']})"  # waited, moved up
+        next_in = f"next in {wait} s"
+        if entry["building"]:
+            next_in = "making the announcement"  # build_loop hasn't got to it yet
         print(
             f"{entry['train_no']:>6}  {entry['name']:<32} {entry['stage']:<22}"
-            f" {priority}, {entry['plays_left']} left, next in {wait} s{repeat}"
+            f" {priority}, {entry['plays_left']} left, {next_in}{repeat}"
         )
 
 

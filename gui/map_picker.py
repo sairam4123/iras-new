@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .about import add_menu_bar
+from .about import BrandCard
 from .icons import icon, set_icon
 from .stations import nsg_label, search_stations, station_name
 from .theme import current_theme, theme_stylesheet
@@ -714,7 +714,7 @@ class MapPicker(QWidget):
         super().__init__()
         self.stations = stations
         self.on_pick = on_pick  # called with (stn_code, stn_name)
-        self.on_close = None  # called as it closes, None leaves closing to the app
+        self.on_resume = None  # shows the dashboard again, set once there is one
         self.results: list[str] = []
         self.selected: str | None = None
         self.running: list[str] = []  # stations announcing now, set by the dashboard
@@ -769,13 +769,16 @@ class MapPicker(QWidget):
         )
         return_btn = QPushButton("Return", objectName="primary")
         return_btn.setToolTip("Back to the announcements")
-        return_btn.clicked.connect(self.close)  # the dashboard comes back as it closes
+        # the card only shows once the dashboard is up and on_resume is set
+        return_btn.clicked.connect(lambda: self.on_resume())
         layout = QHBoxLayout(self.running_card)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         layout.addWidget(self.running_name)
         layout.addWidget(return_btn)
         self.running_card.hide()
+
+        self.brand_card = BrandCard(self)
 
         self.controls = QFrame(self, objectName="controls")
         layout = QVBoxLayout(self.controls)
@@ -801,8 +804,6 @@ class MapPicker(QWidget):
             set_icon(btn, name, text)
             btn.clicked.connect(action)
             layout.addWidget(btn)
-
-        self.menu_bar = add_menu_bar(self)
 
         self.search_timer = QTimer(self)
         self.search_timer.setSingleShot(True)
@@ -841,50 +842,38 @@ class MapPicker(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        top = self.menu_height()
-        self.menu_bar.setGeometry(0, 0, self.width(), top)
-        self.view.setGeometry(0, top, self.width(), self.height() - top)
+        self.view.setGeometry(0, 0, self.width(), self.height())
         self.place_overlays()
 
-    def menu_height(self) -> int:
-        # macOS keeps the menu bar at the top of the screen, out of the window
-        if self.menu_bar.isNativeMenuBar():
-            return 0
-        return self.menu_bar.sizeHint().height()
-
-    def closeEvent(self, event):
-        if self.on_close:
-            # before it hides, so a window that comes back in its place keeps
-            # it from counting as the last one and quitting the app
-            self.on_close()
-        super().closeEvent(event)
-
     def place_overlays(self):
-        w, h, top = self.width(), self.height(), self.menu_height()
+        w, h = self.width(), self.height()
         self.search_card.adjustSize()
-        self.search_card.move(16, top + 16)
+        self.search_card.move(16, 16)
+        self.brand_card.adjustSize()
+        self.brand_card.move(
+            w - self.brand_card.width() - 16, h - self.brand_card.height() - 16
+        )
         self.controls.adjustSize()
         self.controls.move(
-            w - self.controls.width() - 16, h - self.controls.height() - 36
+            w - self.controls.width() - 16,
+            self.brand_card.y() - self.controls.height() - 12,  # above the brand
         )
         self.station_card.adjustSize()
         self.station_card.move(
             (w - self.station_card.width()) // 2, h - self.station_card.height() - 40
         )
         self.running_card.adjustSize()
-        self.running_card.move(w - self.running_card.width() - 16, top + 16)
+        self.running_card.move(w - self.running_card.width() - 16, 16)
         overlays = (
             self.search_card,
             self.controls,
             self.station_card,
             self.running_card,
+            self.brand_card,
         )
         for overlay in overlays:
             overlay.raise_()
-        # the view starts below the menu bar, its px are ours moved up by that
-        self.view.blocked_rects = [
-            o.geometry().translated(0, -top) for o in overlays if o.isVisible()
-        ]
+        self.view.blocked_rects = [o.geometry() for o in overlays if o.isVisible()]
         self.view.layout_labels()
         self.view.update()
 

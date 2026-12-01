@@ -25,9 +25,10 @@ from iras import player, timing
 from iras.engine import Engine
 from iras.stages import STAGE_LABELS
 
-from .about import add_menu_bar
+from .about import brand_mark
 from .icons import icon, set_icon
 from .settings import SettingsPage
+from .spinner import Spinner, spinner_cell
 from .stations import station_name
 
 REFRESH_MS = 500  # progress bar and countdowns
@@ -119,11 +120,12 @@ def icon_button(name: str, tip: str, text: str) -> QPushButton:
 
 
 class Dashboard(QWidget):
-    def __init__(self, engine: Engine, picker):
+    def __init__(self, engine: Engine, stations: dict[str, dict], on_back):
         super().__init__(objectName="dashboard")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)  # for the background
         self.engine = engine
-        self.picker = picker  # the station picker, shown again to change station
+        self.stations = stations
+        self.on_back = on_back  # shows the station map in the dashboard's place
         self.board_rows: list[dict] = []  # board row in each trains table row
         self.queue_rows: list[dict] = []  # queue entry in each queue table row
         self.play_buttons: dict[str, QToolButton] = {}  # train no -> its button
@@ -138,8 +140,7 @@ class Dashboard(QWidget):
         back_btn.setToolTip("Back to the station map")
         back_btn.setIcon(icon("back"))
         back_btn.setIconSize(ICON_SIZE)
-        back_btn.clicked.connect(self.go_back)
-        self.picker.on_close = self.picker_closed
+        back_btn.clicked.connect(lambda: self.on_back())
         self.fetch_status = QLabel(objectName="detail")
         # wide enough for every countdown, so the buttons don't shift each second
         self.fetch_status.setMinimumWidth(120)
@@ -157,6 +158,8 @@ class Dashboard(QWidget):
         settings_btn.clicked.connect(self.open_settings)
         top = QHBoxLayout()
         top.setSpacing(10)
+        top.addWidget(brand_mark())
+        top.addSpacing(8)
         top.addWidget(self.station)
         top.addWidget(back_btn)
         top.addStretch()
@@ -228,7 +231,20 @@ class Dashboard(QWidget):
         self.board_table.itemDelegate().closeEditor.connect(
             lambda *_: QTimer.singleShot(0, lambda: self.show_board(self.engine.board))
         )
-        layout.addWidget(self.board_table)
+        # until there are trains, a spinner while fetching or why there are none
+        self.empty_spinner = Spinner(22)
+        self.empty_text = QLabel(objectName="detail")
+        empty = QWidget()
+        empty_layout = QVBoxLayout(empty)
+        empty_layout.setSpacing(10)
+        empty_layout.addStretch()
+        empty_layout.addWidget(self.empty_spinner, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addWidget(self.empty_text, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch()
+        self.board_pages = QStackedWidget()
+        self.board_pages.addWidget(self.board_table)
+        self.board_pages.addWidget(empty)
+        layout.addWidget(self.board_pages)
 
         clear_btn = icon_button("clear", "Clear the queue", "Clear")
         clear_btn.clicked.connect(engine.clear_queue)
@@ -287,7 +303,6 @@ class Dashboard(QWidget):
         self.pages.addWidget(self.settings_page)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setMenuBar(add_menu_bar(self))  # takes no room on macOS
         layout.addWidget(self.pages)
 
         self.timer = QTimer(self)
@@ -318,13 +333,13 @@ class Dashboard(QWidget):
             self.show_volume(self.volume.value())
 
     def show_station(self):
-        stn = self.picker.stations.get(self.engine.stn_code)
+        stn = self.stations.get(self.engine.stn_code)
         name = station_name(stn) if stn else self.engine.stn_name.title()
         self.station.setText(f"{name} ({self.engine.stn_code})")
         self.setWindowTitle(f"IRAS · {name}")
 
     def station_tip(self, stn_code: str) -> str:
-        stn = self.picker.stations.get(stn_code)
+        stn = self.stations.get(stn_code)
         return station_name(stn) if stn else stn_code
 
     def show_board(self, rows: list[dict]):
@@ -360,7 +375,10 @@ class Dashboard(QWidget):
             ]
             for col, item in enumerate(values):
                 table.setItem(i, col, item)
-            if row["stage"]:
+            if row["building"]:
+                tip = "Making the announcement"
+                table.setCellWidget(i, PLAY_COLUMN, spinner_cell(tip))
+            elif row["stage"]:
                 btn = self.play_button(row["no"])
                 self.play_buttons[row["no"]] = btn
                 table.setCellWidget(i, PLAY_COLUMN, btn)
@@ -369,6 +387,7 @@ class Dashboard(QWidget):
         self.filling = False
         self.refresh_play_buttons()
         self.select_train(self.selected_no)  # redrawn on every fetch, same train
+        self.refresh_empty_board()
 
     def play_button(self, train_no: str) -> QToolButton:
         btn = QToolButton(objectName="play")
@@ -393,6 +412,11 @@ class Dashboard(QWidget):
             ]
             for col, item in enumerate(values):
                 self.queue_table.setItem(i, col, item)
+            if entry["building"]:
+                tip = "Making the announcement"
+                self.queue_table.setCellWidget(i, QUEUE_NEXT_COLUMN, spinner_cell(tip))
+            else:
+                self.queue_table.removeCellWidget(i, QUEUE_NEXT_COLUMN)
         self.select_train(self.selected_no)
         self.queue_btn.setText(f"Queue ({len(entries)})")
         self.refresh_queue_times()
@@ -428,10 +452,11 @@ class Dashboard(QWidget):
                 state, text = "PAUSED", "Queue held"
             elif not engine.queue:
                 state, text = "IDLE", "Queue empty"
+            elif not any(e["ann_file"] for e in engine.queue.values()):
+                state, text = "IDLE", "Making the announcements…"
             else:
-                nxt = min(
-                    engine.queue.values(), key=lambda e: (e["next_play"], e["priority"])
-                )
+                ready = [e for e in engine.queue.values() if e["ann_file"]]
+                nxt = min(ready, key=lambda e: (e["next_play"], e["priority"]))
                 wait = (nxt["next_play"] - datetime.datetime.now()).total_seconds()
                 state = "IDLE"
                 text = f"Next: {nxt['train_no']} {nxt['name']} in {mmss(max(0, wait))}"
@@ -481,7 +506,9 @@ class Dashboard(QWidget):
         playing_key = playing["key"] if playing else None
         for i, entry in enumerate(self.queue_rows):
             wait = (entry["next_play"] - now).total_seconds()
-            if entry["key"] == playing_key:
+            if entry["building"]:
+                text = ""  # the spinner from show_queue sits here
+            elif entry["key"] == playing_key:
                 text = "playing"
             elif entry["key"] in self.engine.cut_in or wait <= 0:
                 text = "now"
@@ -499,6 +526,23 @@ class Dashboard(QWidget):
             self.fetch_status.setText(f"Next fetch in {mmss(wait)}")
         else:
             self.fetch_status.setText("Starting…")
+        self.refresh_empty_board()
+
+    def refresh_empty_board(self):
+        engine = self.engine
+        if self.board_rows:
+            self.board_pages.setCurrentIndex(0)
+            return
+        self.board_pages.setCurrentIndex(1)
+        waiting = engine.fetching or engine.next_fetch is None
+        self.empty_spinner.setVisible(waiting)
+        if waiting:
+            text = "Fetching trains…"
+        elif engine.fetch_failed:
+            text = "Couldn't fetch the board, the log says why"
+        else:
+            text = "No trains on the board right now"
+        self.empty_text.setText(text)
 
     # ---- commands ----
 
@@ -595,30 +639,11 @@ class Dashboard(QWidget):
     def close_settings(self):
         self.pages.setCurrentWidget(self.main_page)
 
-    def go_back(self):
-        # the map takes the dashboard's place, the announcements carry on until
-        # another station is picked
-        self.picker.set_running([self.engine.stn_code])
-        self.picker.setGeometry(self.geometry())
-        self.picker.show()
-        self.picker.raise_()
-        self.picker.activateWindow()
-        self.hide()
-
-    def picker_closed(self):
-        # picked or closed without picking, the dashboard comes back where the map was
-        if self.isHidden():
-            self.setGeometry(self.picker.geometry())
-            self.show()
-            self.raise_()
-            self.activateWindow()
-
     def pick_station(self, stn_code: str, stn_name: str):
-        # the picker calls this once the dashboard is up
+        # picked on the map once the dashboard is up
         if stn_code != self.engine.stn_code:
             self.engine.set_station(stn_code, stn_name)
             self.show_station()
-        self.picker.close()  # picker_closed shows the dashboard again
 
     # ---- log panel ----
 
@@ -636,7 +661,3 @@ class Dashboard(QWidget):
         if visible:
             bar = self.log_view.verticalScrollBar()
             bar.setValue(bar.maximum())
-
-    def closeEvent(self, event):
-        self.picker.close()  # it's the last window otherwise, and the app stays up
-        super().closeEvent(event)

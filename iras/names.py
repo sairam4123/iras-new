@@ -44,6 +44,7 @@ SPOKEN_NAMES = {
     "BAP": "Belapur",
     "DDU": "Pandit Deen Dayal Upadhyaya",
     "DADN": "Doctor Ambedkar Nagar",
+    "SMVB": "Sir M Visvesvaraya Terminal Bengaluru",  # "SMVT BENGALURU" on etrain
 }
 
 # train name words, matched as whole words, longest first
@@ -52,7 +53,10 @@ TRAIN_WORDS = {
     ("VANDE", "BHARAT"): "vande bharat express",
     ("VB", "EXP"): "vande bharat express",
     ("SMPRK", "KRNTI"): "sampark kranti",
+    ("N", "DELHI"): "new delhi",
     ("JS",): "jan shatabdi",
+    ("INTRCTY",): "intercity",
+    ("INTRCITY",): "intercity",
     ("SF",): "superfast",
     ("EX",): "express",
     ("EXP",): "express",
@@ -62,6 +66,10 @@ TRAIN_WORDS = {
     ("FAST",): "fast local train",
 }
 LONGEST_TRAIN_WORDS = max(len(words) for words in TRAIN_WORDS)
+# short train name words that are fine said as written, not codes
+PLAIN_WORDS = {"DEMU", "MEMU", "EMU", "MAIL", "JAN", "CITY"}
+VOWELS = set("AEIOU")
+MIN_VOWEL_SHARE = 0.2  # "INTRCTY" has less, "TRUNK" or "VAIGAI" don't
 
 coach_pos_abbv = {
     "PWR": "P W R",
@@ -106,27 +114,56 @@ def spoken_station(code: str) -> str:
     return expand_name(name).lower()
 
 
-def spoken_train_name(train_name: str) -> str:
-    # "MS QLN EXP" -> "chennai egmore kollam express"
+def is_station(code: str) -> bool:
+    # not wikidata's codes, there are so many that words like "JAN" match one
+    return code in SPOKEN_NAMES or code in etrain_names
+
+
+def train_name_parts(train_name: str) -> list[tuple[str, str | None]]:
+    # (words as written, what's said), None where nothing matched
     words = train_name.replace("-", " ").upper().split()
-    spoken = []
+    parts = []
     i = 0
     while i < len(words):
         for size in range(LONGEST_TRAIN_WORDS, 0, -1):
             key = tuple(words[i : i + size])
             if key in TRAIN_WORDS:
-                spoken.append(TRAIN_WORDS[key])
+                parts.append((" ".join(key), TRAIN_WORDS[key]))
                 i += size
                 break
         else:
             # train words go first, so "SPL" is special and not a station
             word = words[i]
-            if word in etrain_names:
-                spoken.append(spoken_station(word))
-            else:
-                spoken.append(expand_name(word).lower())
+            parts.append((word, spoken_station(word) if is_station(word) else None))
             i += 1
+    return parts
+
+
+def spoken_train_name(train_name: str) -> str:
+    # "MS QLN EXP" -> "chennai egmore kollam express"
+    spoken = [
+        expand_name(word).lower() if said is None else said
+        for word, said in train_name_parts(train_name)
+    ]
     return " ".join(word for word in spoken if word)
+
+
+def looks_like_code(word: str) -> bool:
+    # names like "VAIGAI" are fine said as written, codes and short forms aren't
+    if word in PLAIN_WORDS or word in NAME_ABBREVIATIONS or not word.isalpha():
+        return False
+    vowels = sum(ch in VOWELS for ch in word)
+    return len(word) <= 4 or vowels / len(word) < MIN_VOWEL_SHARE
+
+
+def unknown_words(train_name: str) -> list[str]:
+    # words said as written that look like a station code or a short form,
+    # a SPOKEN_NAMES or TRAIN_WORDS entry would say them properly
+    return [
+        word
+        for word, said in train_name_parts(train_name)
+        if said is None and looks_like_code(word)
+    ]
 
 
 def build_train_metadata(train, arr_time, dep_time):

@@ -13,6 +13,7 @@ from .captcha import ask_captcha
 from .dashboard import Dashboard
 from .map_picker import MapPicker
 from .stations import load_map_layers, load_stations
+from .window import Window
 
 # the train from assets/logo.png, on a rounded tile with the margin macOS icons have
 ICON_FILE = ROOT / "assets" / "icon.png"
@@ -43,9 +44,9 @@ async def main():
             picked.set_result((stn_code, stn_name))
 
     picker.on_pick = on_pick
-    picker.setWindowTitle("IRAS · Select station")
-    picker.resize(1200, 800)
-    picker.show()
+    window = Window(picker)
+    window.resize(1200, 800)
+    window.show()
 
     closing = asyncio.create_task(closed.wait())
     await asyncio.wait([picked, closing], return_when=asyncio.FIRST_COMPLETED)
@@ -53,19 +54,13 @@ async def main():
         return  # closed without picking
 
     stn_code, stn_name = picked.result()
-    dashboard = None
 
     async def captcha_resolver(sd: str, keys: list[str], error: str, file: str) -> str:
-        dashboard.show()  # the captcha sits on it, even while the picker is up
-        dashboard.raise_()
-        return await ask_captcha(dashboard, keys, error, file)
+        # a sheet on the window, over the map or the dashboard, whichever is up
+        return await ask_captcha(window, keys, error, file)
 
     engine = Engine(stn_code, stn_name, captcha_resolver)
-    dashboard = Dashboard(engine, picker)
-    picker.on_pick = dashboard.pick_station
-    dashboard.resize(1200, 800)
-    dashboard.show()  # before the picker closes, or it counts as the last window
-    picker.close()
+    window.add_dashboard(Dashboard(engine, stations, window.show_map))
 
     if not loading.done():
         engine.log("Loading voices")

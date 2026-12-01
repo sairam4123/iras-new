@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from iras import build, settings
 from iras.engine import Engine
 
+from .about import brand_mark
 from .icons import icon, set_icon
 
 # section -> the settings it shows, Restore defaults puts back only these
@@ -134,6 +135,8 @@ class SettingsPage(QWidget):
         back_btn.clicked.connect(self.back_clicked)
         top = QHBoxLayout()
         top.setSpacing(10)
+        top.addWidget(brand_mark())
+        top.addSpacing(8)
         top.addWidget(back_btn)
         top.addWidget(title)
         top.addStretch()
