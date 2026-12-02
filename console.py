@@ -41,6 +41,7 @@ HELP = """Commands:
   vol [0-100]         show or set the volume, setting it unmutes
   mute                switch the sound off, again to switch it back on
   announce <train>    play a train now, what was playing goes again after
+  info <train>        where a train is and its schedule, >> marks where it is
   pf <train> [pf]     set a train's platform, leave it out to clear
   ignore [word]       list ignored train words, or switch one on/off
   ignore remove <w>   forget an ignored word
@@ -58,6 +59,7 @@ HELP = """Commands:
 
 stations: dict[str, dict] = {}
 station_name_code: dict[str, str] = {}
+info_task: asyncio.Task | None = None  # kept, so it isn't collected mid-fetch
 
 
 class PromptOut:
@@ -421,7 +423,38 @@ def show_queue(engine: Engine):
         )
 
 
+def show_details(details: dict):
+    # 12441  RAJDHANI EXP
+    #  >>  10  NEW DELHI   PF 15  arr 10:30 (Day 2) / 13:20  dep – / –  2 h 50 min late
+    print(f"{details['no']}  {details['name']}")
+    print(details["banner"] or "No running status for this train.")
+    now = datetime.datetime.now()
+    start = details["start"]
+    for stop in details["stops"]:
+        here = next((stn for stn in stop["gap"] if stn["here"]), None)
+        if here:
+            # between two halts, at one it runs through
+            print(f" >>   -  {here['name']} {timing.rs_text(here['arr'], now)}")
+        late = stop["arr_late"] if stop["arr_late"] is not None else stop["dep_late"]
+        mark = ">>" if stop["here"] else "  "
+        print(
+            f" {mark} {stop['index']:>3}  {stop['name'][:22]:<22} PF {stop['pf']:<3} "
+            f"arr {timing.sch_text(stop['sch_arr'], start):>13} / "
+            f"{timing.rs_text(stop['arr'], now):<14} "
+            f"dep {timing.sch_text(stop['sch_dep'], start):>13} / "
+            f"{timing.rs_text(stop['dep'], now):<14} {timing.late_text(late)}"
+        )
+
+
+async def info_command(engine: Engine, train_no: str):
+    print(f"{train_no}: fetching where it is…")
+    details = await engine.train_details(train_no)
+    if details:
+        show_details(details)
+
+
 def run_command(engine: Engine, cmd: str, arg: str):
+    global info_task
     if cmd == "help":
         print(HELP)
     elif cmd == "trains":
@@ -454,6 +487,12 @@ def run_command(engine: Engine, cmd: str, arg: str):
     elif cmd == "announce":
         if not engine.announce(arg):
             print(f"No announcement for train {arg}, see trains.")
+    elif cmd == "info":
+        if not any(row["no"] == arg for row in engine.board):
+            print("Usage: info <train on the board>")
+            return
+        # in the background, a captcha it raises needs the prompt
+        info_task = asyncio.create_task(info_command(engine, arg))
     elif cmd == "pf":
         train_no, _, pf = arg.partition(" ")
         if not any(row["no"] == train_no for row in engine.board):

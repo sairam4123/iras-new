@@ -1,7 +1,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QPalette
 
-# neutral greys, the one colour on screen is the macOS accent colour (see current_theme)
+# neutral greys, the one colour on screen is the macOS accent colour (see current_theme),
+# besides red and green for late and early times in a train's details
 THEMES = {
     "light": {
         "sea": "#E4E4E7",
@@ -14,6 +15,8 @@ THEMES = {
         "card": "#FFFFFF",
         "card_border": "#D6D6DA",
         "field": "#F2F2F4",
+        "late": "#D70015",  # system red and green, a train's times in its details
+        "early": "#248A3D",
     },
     "dark": {
         "sea": "#141416",
@@ -26,6 +29,8 @@ THEMES = {
         "card": "#2C2C2E",
         "card_border": "#3A3A3D",
         "field": "#1C1C1E",
+        "late": "#FF6961",
+        "early": "#30D158",
     },
 }
 

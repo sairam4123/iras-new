@@ -1,6 +1,15 @@
 import sys
 
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+
+from iras import ROOT
+
+# drawn ones, the same on every system: Material Symbols, Apache 2.0, see
+# assets/icons/LICENSE
+ICON_FILES = {
+    "train": ROOT / "assets" / "icons" / "train.svg",
+}
 
 # name -> (SF Symbol on macOS, Qt's theme icon on Windows and Linux)
 ICONS = {
@@ -25,10 +34,13 @@ ICONS = {
     "zoom_in": ("plus.magnifyingglass", QIcon.ThemeIcon.ZoomIn),
     "zoom_out": ("minus.magnifyingglass", QIcon.ThemeIcon.ZoomOut),
     "fit_india": ("map", QIcon.ThemeIcon.ZoomFitBest),
+    "close": ("xmark", QIcon.ThemeIcon.WindowClose),
 }
 
 
 def icon(name: str) -> QIcon:
+    if name in ICON_FILES:
+        return QIcon(str(ICON_FILES[name]))
     sf_symbol, theme_icon = ICONS[name]
     if sys.platform == "darwin":
         return QIcon.fromTheme(sf_symbol)
@@ -42,3 +54,14 @@ def set_icon(btn, name: str, text: str):
         btn.setText(text)
     else:
         btn.setIcon(found)
+
+
+def tinted(name: str, colour: str, size: int, ratio: float) -> QPixmap:
+    # the icon's shape in one colour, the files are drawn black. ratio is the
+    # screen's device pixel ratio, so it's sharp on a Retina screen
+    pixmap = icon(name).pixmap(QSize(size, size), ratio)
+    painter = QPainter(pixmap)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+    painter.fillRect(pixmap.rect(), QColor(colour))
+    painter.end()
+    return pixmap

@@ -29,6 +29,93 @@ def aged_priority(entry: dict, now: datetime.datetime) -> int:
     return max(1, entry["priority"] - int(waited // entry["age"]))
 
 
+def sch_time(hhmm, day, start: datetime.date | None) -> datetime.datetime | None:
+    # the schedule's "HH:MM" on its day of the run, None for Source / Destination
+    try:
+        clock = datetime.datetime.strptime(hhmm, "%H:%M").time()
+        date = start + datetime.timedelta(days=int(day) - 1)
+    except (TypeError, ValueError):
+        return None
+    return datetime.datetime.combine(date, clock)
+
+
+def minutes_late(cell: dict, sch: datetime.datetime | None) -> int | None:
+    # minus is early, None where there's no time to compare
+    if cell["kind"] != "time" or sch is None:
+        return None
+    return round((cell["time"] - sch).total_seconds() / 60)
+
+
+def merge_details(train: dict, schedule: list[dict], status: dict) -> dict:
+    # the running status's halting stations with the schedule's times next to
+    # theirs, the stations it runs through go in the gap before the next halt
+    start = train["start_date"]
+    by_index = {stop["index"]: stop for stop in schedule}
+    no_time = {"kind": "none", "time": None, "note": "", "actual": False}
+    rows = status["stations"] or [
+        {
+            "halt": True,
+            "index": stop["index"],
+            "name": stop["name"],
+            "kms": None,
+            "pf": stop["pf"],
+            "passed": False,
+            "here": False,
+            "running": False,
+            "arr": no_time,
+            "dep": no_time,
+        }
+        for stop in schedule
+    ]  # no running status rows, the schedule alone
+    stops = []
+    gap = []
+    for row in rows:
+        if not row["halt"]:
+            gap.append(row)
+            continue
+        stop = by_index.get(row["index"], {})
+        sch_arr = sch_time(stop.get("a"), stop.get("a_day"), start)
+        sch_dep = sch_time(stop.get("d"), stop.get("d_day"), start)
+        stops.append(
+            {
+                "index": row["index"],
+                "code": stop.get("code", "").strip().upper(),
+                "name": row["name"] or stop.get("name", ""),
+                "pf": row["pf"] or stop.get("pf", ""),
+                "sch_arr": sch_arr,
+                "sch_dep": sch_dep,
+                "arr": row["arr"],
+                "dep": row["dep"],
+                "arr_late": minutes_late(row["arr"], sch_arr),
+                "dep_late": minutes_late(row["dep"], sch_dep),
+                "kms": row["kms"],
+                "passed": row["passed"],
+                "here": row["here"],
+                "gap": gap,  # the stations it runs through before this one
+                "fraction": None,  # how far into the gap the train is
+            }
+        )
+        gap = []
+    for prev, stop in zip(stops, stops[1:]):
+        if not any(row["here"] for row in stop["gap"]):
+            continue
+        if prev["kms"] is None or stop["kms"] is None:
+            continue
+        span = stop["kms"] - prev["kms"]
+        # "kms to go" is from the train, so the last halt behind it is minus
+        stop["fraction"] = min(1, max(0, -prev["kms"] / span)) if span > 0 else 0.5
+    here = next((row for row in rows if row["here"]), None)
+    return {
+        "no": train["train_no"],
+        "name": train["train_name"],
+        "start": start,  # the day it started, day 1 of the schedule
+        "banner": status["banner"],
+        "here": here["name"] if here else None,
+        "running": bool(here and here["running"]),
+        "stops": stops,
+    }
+
+
 class Engine:
     # fetches trains, builds their announcements and plays them, frontends
     # (console, Qt) send commands in and listen to events coming out:
@@ -48,6 +135,7 @@ class Engine:
         self.pf_overrides: dict[str, str] = {}  # train no -> platform set by hand
         self.queue: dict[str, dict] = {}  # key -> entry, one per train
         self.via_codes: dict[str, list[str]] = {}  # train no -> via station codes
+        self.schedules: dict[str, list[dict]] = {}  # train no -> its schedule
         self.coach_pos_hints: dict[str, list[str]] = {}  # train no -> coach positions
         self.unknown_words: dict[str, str] = {}  # train name word -> the name, logged
         self.logs = collections.deque(maxlen=200)
@@ -198,6 +286,7 @@ class Engine:
         self.live.clear()
         self.pf_overrides.clear()
         self.via_codes.clear()  # via stations depend on where we are
+        self.schedules.clear()
         self.coach_pos_hints.clear()
         self.to_build.clear()  # those trains are gone
         self.next_fetch = None  # the board waits for the first fetch again
@@ -446,19 +535,56 @@ class Engine:
                 self.unknown_words[word] = train_name
                 self.log(f"Unknown word in train name {train_name}: {word}, said as is")
 
-    async def via_stations(self, etrain, train) -> list[str]:
+    async def train_schedule(self, etrain, train) -> list[dict]:
         # a train's schedule doesn't change, so it's fetched once per train
         train_no = train["train_no"]
-        if train_no not in self.via_codes:
+        if train_no not in self.schedules:
             async with self.etrain_lock:
                 schedule = await etrain.get_train_schedule(
                     train_no, train["train_name"].replace(" ", "-")
                 )
             if not schedule:
+                return []  # try again next time
+            self.schedules[train_no] = schedule
+        return self.schedules[train_no]
+
+    async def via_stations(self, etrain, train) -> list[str]:
+        train_no = train["train_no"]
+        if train_no not in self.via_codes:
+            schedule = await self.train_schedule(etrain, train)
+            if not schedule:
                 return []  # try again on the next build
             names.update_station_map_with(schedule)
             self.via_codes[train_no] = names.build_via_stations(schedule, self.stn_code)
         return [names.spoken_station(code) for code in self.via_codes[train_no]]
+
+    # details
+
+    async def train_details(self, train_no: str) -> dict | None:
+        # where a train on the board is and its schedule, see merge_details,
+        # None when it can't be had, the log says why
+        train = next((t for t in self.live if t["train_no"] == train_no), None)
+        if not train:
+            self.log(f"{train_no}: not on the board any more")
+            return None
+        if not train["start_date"]:
+            self.log(f"{train_no}: the board doesn't say which day it started")
+            return None
+        try:
+            async with ETrainAPIAsync(captcha_resolver=self.captcha_resolver) as etrain:
+                schedule = await self.train_schedule(etrain, train)
+                async with self.etrain_lock:
+                    status = await etrain.get_running_status(
+                        train_no,
+                        train["train_name"].replace(" ", "-"),
+                        train["start_date"],
+                        train["start_stn"] or train["src"],
+                    )
+        except Exception as e:
+            self.log(f"{train_no}: running status failed: {e}")
+            traceback.print_exc()
+            return None
+        return merge_details(train, schedule, status)
 
     async def coach_pos_file(self, etrain, train: dict):
         # the coaches don't change while it's here, so they're fetched once and

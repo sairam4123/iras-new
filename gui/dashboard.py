@@ -1,6 +1,8 @@
+import asyncio
 import datetime
 
-from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer
+from PySide6.QtCore import QItemSelectionModel, QPointF, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QStackedWidget,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -26,15 +29,17 @@ from iras.engine import Engine
 from iras.stages import STAGE_LABELS
 
 from .about import brand_mark
-from .icons import icon, set_icon
+from .icons import icon, set_icon, tinted
 from .settings import SettingsPage
 from .spinner import Spinner, spinner_cell
 from .stations import station_name
+from .theme import current_theme
 
 REFRESH_MS = 500  # progress bar and countdowns
 LOG_HEIGHT = 180  # px, the log panel when it's open
 LOG_LINES = 200  # same as engine.logs
 QUEUE_WIDTH = 340  # px, the queue sidebar when it opens
+DETAILS_WIDTH = 400  # px, the sidebar while it shows a train's details
 ICON_SIZE = QSize(16, 16)
 
 BOARD_COLUMNS = [
@@ -57,6 +62,28 @@ PLAY_COLUMN = 11
 QUEUE_COLUMNS = ["Train", "Stage", "Left", "Next"]
 QUEUE_STAGE_COLUMN = 1
 QUEUE_NEXT_COLUMN = 3  # countdown, redrawn every refresh
+# the details timeline: arrival, the route line, the station, departure
+ARR_COLUMN = 0
+ROUTE_COLUMN = 1
+STATION_COLUMN = 2
+DEP_COLUMN = 3
+DETAILS_COLUMNS = ["", "", "", ""]  # no header, it reads like a timeline
+ROUTE_WIDTH = 32  # px, room for the train marker
+PAD = 6  # px, above and below a halt's lines
+LINE = 18  # px, a line of text
+LABEL = 16  # px, the day label above the first halt of a day
+VIA_HEIGHT = 26  # px, a station it runs through
+GAP_HEIGHT = 30  # px, the "Show N stations" row
+GAP_TRAIN_HEIGHT = 60  # px, the same with the train in it, room to place it
+MARKER = 11  # px, radius of the circle the train sits in
+TRAIN_SIZE = 14  # px, the train icon in it
+LINE_FONTS = {  # px, bold, italic
+    "normal": (13, False, False),
+    "expected": (13, False, True),  # not run yet
+    "bold": (13, True, False),  # where the train is
+    "small": (11, False, False),
+    "label": (10, True, False),
+}
 # long names and log lines get cut instead of widening the window
 FIT_WIDTH = QSizePolicy.Policy.Ignored
 
@@ -119,6 +146,200 @@ def icon_button(name: str, tip: str, text: str) -> QPushButton:
     return btn
 
 
+def line_font(base: QFont, kind: str) -> QFont:
+    size, bold, italic = LINE_FONTS[kind]
+    font = QFont(base)
+    font.setPixelSize(size)
+    font.setBold(bold)
+    font.setItalic(italic)
+    return font
+
+
+def time_lines(cell: dict, sch, late: int | None, theme: dict) -> tuple[list, str]:
+    # scheduled on top, what it did or is expected to do under it: red when
+    # late, green when early or on time. its date in the tooltip
+    lines = [(f"{sch:%H:%M}" if sch else "", theme["muted"], "normal")]
+    if cell["kind"] == "time":
+        when = cell["time"]
+        colour = theme["text"]
+        if late is not None:
+            colour = theme["late"] if late > 0 else theme["early"]
+        text = f"{when:%H:%M} {timing.short_delay(late)}".strip()
+        lines.append((text, colour, "normal" if cell["actual"] else "expected"))
+        run = "Actual" if cell["actual"] else "Expected"
+        return lines, f"{run}, {when.day} {when:%b}"
+    if cell["kind"] in timing.RS_WORDS:
+        lines.append((timing.RS_WORDS[cell["kind"]], theme["late"], "normal"))
+    elif not sch:
+        return [], ""  # the arrival where it starts, the departure where it ends
+    return lines, ""
+
+
+def route_rows(stops: list[dict], start: datetime.date | None) -> list[dict]:
+    # one row per halt, before it a gap row and the stations it runs through
+    # on the way there. top and bottom: is the line above / below the station
+    # run already, None where the route ends. dot: px from the row's top
+    points = []  # every station in order
+    for stop in stops:
+        points.extend(stop["gap"])
+        points.append(stop)
+    run_after = {id(stn): nxt["passed"] for stn, nxt in zip(points, points[1:])}
+    rows = []
+    day = None
+    for i, stop in enumerate(stops):
+        # the first halt of each day of the run says which day it is
+        when = stop["sch_arr"] or stop["sch_dep"]
+        label = ""
+        if when and start and when.date() != day:
+            day = when.date()
+            label = f"DAY {(day - start).days + 1} · {day.day} {day:%b}".upper()
+        if stop["gap"]:
+            train_in = any(stn["here"] for stn in stop["gap"])
+            fraction = stop["fraction"]
+            if train_in and fraction is None:
+                fraction = 0.5  # somewhere in there, no distances to say where
+            rows.append(
+                {
+                    "kind": "gap",
+                    "halt": stop["index"],
+                    "count": len(stop["gap"]),
+                    "run": stop["passed"],  # folded, the whole gap is one line
+                    "run_first": stop["gap"][0]["passed"],  # unfolded, up to the first
+                    "fraction": fraction if train_in else None,
+                }
+            )
+            for stn in stop["gap"]:
+                rows.append(
+                    {
+                        "kind": "via",
+                        "halt": stop["index"],
+                        "stn": stn,
+                        "top": stn["passed"],
+                        "bottom": run_after[id(stn)],
+                        "dot": VIA_HEIGHT / 2,
+                    }
+                )
+        rows.append(
+            {
+                "kind": "stop",
+                "halt": stop["index"],
+                "stn": stop,
+                "top": stop["passed"] if i else None,
+                "bottom": run_after.get(id(stop)),
+                "label": label,
+                "dot": PAD + (LABEL if label else 0) + LINE / 2,  # by the name
+                "height": PAD * 2 + (LABEL if label else 0) + LINE * 2,
+            }
+        )
+    return rows
+
+
+class LinesDelegate(QStyledItemDelegate):
+    # a cell's lines of text, each with its own colour and font, from the
+    # item's UserRole: {"lines": [(text, colour, LINE_FONTS kind)], "top": px}
+    def paint(self, painter: QPainter, option, index):
+        data = index.data(Qt.ItemDataRole.UserRole)
+        if not data:
+            super().paint(painter, option, index)  # the gap rows
+            return
+        painter.save()
+        rect = option.rect
+        y = rect.top() + data["top"]
+        for text, colour, kind in data["lines"]:
+            font = line_font(option.font, kind)
+            height = LABEL if kind == "label" else LINE
+            box = QRect(rect.left() + 4, y, rect.width() - 8, height)
+            text = QFontMetrics(font).elidedText(
+                text, Qt.TextElideMode.ElideRight, box.width()
+            )
+            painter.setFont(font)
+            painter.setPen(QColor(colour))
+            painter.drawText(
+                box, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text
+            )
+            y += height
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        # the arrival and departure columns are as wide as their longest line
+        data = index.data(Qt.ItemDataRole.UserRole)
+        if not data:
+            return super().sizeHint(option, index)
+        width = max(
+            (
+                QFontMetrics(line_font(option.font, kind)).horizontalAdvance(text)
+                for text, _, kind in data["lines"]
+            ),
+            default=0,
+        )
+        return QSize(width + 8, LINE)
+
+
+class RouteDelegate(QStyledItemDelegate):
+    # the route line down the details table, run in the accent colour, a circle
+    # for each station and the train where it is
+    def __init__(self, dashboard):
+        super().__init__()
+        self.dashboard = dashboard
+
+    def paint(self, painter: QPainter, option, index):
+        super().paint(painter, option, index)
+        rows = self.dashboard.route_rows
+        if index.row() >= len(rows):
+            return
+        row = rows[index.row()]
+        theme = current_theme()
+        colours = {True: QColor(theme["accent"]), False: QColor(theme["rail"])}
+        rect = option.rect
+        x = rect.center().x() + 0.5
+        top, bottom = rect.top(), rect.bottom() + 1
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        def line(y1: float, y2: float, run: bool):
+            painter.setPen(QPen(colours[run], 2))
+            painter.drawLine(QPointF(x, y1), QPointF(x, y2))
+
+        train_y = None
+        if row["kind"] == "gap":
+            if row["halt"] in self.dashboard.open_gaps:
+                line(top, bottom, row["run_first"])
+            elif row["fraction"] is not None:
+                room = MARKER + 3  # the marker stays inside the row
+                train_y = top + room + row["fraction"] * (bottom - top - 2 * room)
+                line(top, train_y, True)
+                line(train_y, bottom, False)
+            else:
+                line(top, bottom, row["run"])
+        else:
+            stn = row["stn"]
+            mid = top + row["dot"]
+            if row["top"] is not None:
+                line(top, mid, row["top"])
+            if row["bottom"] is not None:
+                line(mid, bottom, row["bottom"])
+            radius = 5 if row["kind"] == "stop" else 3
+            painter.setPen(QPen(colours[stn["passed"]], 2))
+            painter.setBrush(colours[True] if stn["passed"] else QColor(theme["card"]))
+            painter.drawEllipse(QPointF(x, mid), radius, radius)
+            if stn["here"]:
+                train_y = mid
+        if train_y is not None:
+            # the train in an accent circle, a ring of the card's colour keeps
+            # the line off it
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme["card"]))
+            painter.drawEllipse(QPointF(x, train_y), MARKER + 3, MARKER + 3)
+            painter.setBrush(QColor(theme["accent"]))
+            painter.drawEllipse(QPointF(x, train_y), MARKER, MARKER)
+            ratio = painter.device().devicePixelRatioF()
+            pixmap = tinted("train", theme["accent_text"], TRAIN_SIZE, ratio)
+            painter.drawPixmap(
+                QPointF(x - TRAIN_SIZE / 2, train_y - TRAIN_SIZE / 2), pixmap
+            )
+        painter.restore()
+
+
 class Dashboard(QWidget):
     def __init__(self, engine: Engine, stations: dict[str, dict], on_back):
         super().__init__(objectName="dashboard")
@@ -133,6 +354,11 @@ class Dashboard(QWidget):
         self.selected_no: str | None = None  # train selected on the board and queue
         self.selecting = False  # tables redrawn or selected in code, not clicked
         self.paused_shown: bool | None = None  # what the pause button shows
+        self.details_no: str | None = None  # train the details panel shows
+        self.details: dict | None = None  # its last running status, see merge_details
+        self.details_task: asyncio.Future | None = None  # the one being fetched
+        self.route_rows: list[dict] = []  # route row in each details table row
+        self.open_gaps: set[str] = set()  # gaps unfolded, by the halt after them
 
         # station, fetching, queue and settings
         self.station = QLabel(objectName="title")
@@ -160,8 +386,8 @@ class Dashboard(QWidget):
         top.setSpacing(10)
         top.addWidget(brand_mark())
         top.addSpacing(8)
-        top.addWidget(self.station)
         top.addWidget(back_btn)
+        top.addWidget(self.station)
         top.addStretch()
         top.addWidget(self.fetch_status)
         top.addWidget(self.fetch_btn)
@@ -227,6 +453,7 @@ class Dashboard(QWidget):
         self.board_table.setColumnWidth(PLAY_COLUMN, 36)
         self.board_table.itemChanged.connect(self.pf_edited)
         self.board_table.itemSelectionChanged.connect(self.board_selected)
+        self.board_table.cellDoubleClicked.connect(self.board_double_clicked)
         # a fetch mid-edit would wipe what's being typed, so it waits for this
         self.board_table.itemDelegate().closeEditor.connect(
             lambda *_: QTimer.singleShot(0, lambda: self.show_board(self.engine.board))
@@ -253,11 +480,58 @@ class Dashboard(QWidget):
         self.queue_table.itemSelectionChanged.connect(self.queue_selected)
         layout.addWidget(self.queue_table)
 
+        # a train's position and schedule, in the queue's place while it's open
+        self.details_title = QLabel(objectName="heading")
+        self.details_title.setSizePolicy(FIT_WIDTH, QSizePolicy.Policy.Preferred)
+        self.details_spinner = Spinner()
+        self.details_spinner.hide()
+        refresh_btn = icon_button("fetch", "Refresh where it is", "Refresh")
+        refresh_btn.clicked.connect(lambda: self.load_details())
+        close_btn = icon_button("close", "Close, back to the queue", "Close")
+        close_btn.clicked.connect(self.close_details)
+        self.details_banner = QLabel(objectName="detail", wordWrap=True)
+        self.details_note = QLabel(objectName="detail", wordWrap=True)
+        self.details_note.hide()
+        self.details_table = make_table(DETAILS_COLUMNS, STATION_COLUMN)
+        self.details_table.horizontalHeader().hide()
+        self.details_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        # by row, it can't scroll to a row among hidden ones and short gap rows
+        self.details_table.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.details_table.horizontalHeader().setSectionResizeMode(
+            ROUTE_COLUMN, QHeaderView.ResizeMode.Fixed
+        )
+        self.details_table.setColumnWidth(ROUTE_COLUMN, ROUTE_WIDTH)
+        self.route_delegate = RouteDelegate(self)  # the table doesn't keep it alive
+        self.details_table.setItemDelegateForColumn(ROUTE_COLUMN, self.route_delegate)
+        self.lines_delegate = LinesDelegate()
+        for col in (ARR_COLUMN, STATION_COLUMN, DEP_COLUMN):
+            self.details_table.setItemDelegateForColumn(col, self.lines_delegate)
+        self.details_table.cellClicked.connect(self.details_clicked)
+        self.details_card = QFrame(objectName="card")
+        header = QHBoxLayout()
+        header.addWidget(self.details_title, 1)
+        header.addWidget(self.details_spinner)
+        header.addWidget(refresh_btn)
+        header.addWidget(close_btn)
+        layout = QVBoxLayout(self.details_card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+        layout.addLayout(header)
+        layout.addWidget(self.details_banner)
+        layout.addWidget(self.details_note)
+        layout.addWidget(self.details_table)
+
+        self.side_pages = QStackedWidget()
+        self.side_pages.addWidget(self.queue_card)
+        self.side_pages.addWidget(self.details_card)
+
         self.split = QSplitter(Qt.Orientation.Horizontal)
         self.split.setChildrenCollapsible(False)
         self.split.setHandleWidth(12)
         self.split.addWidget(board_card)
-        self.split.addWidget(self.queue_card)
+        self.split.addWidget(self.side_pages)
         self.split.setStretchFactor(0, 1)  # the board takes what the window gains
 
         # log, collapsed it shows only the last line
@@ -329,6 +603,8 @@ class Dashboard(QWidget):
             self.show_queue(data)
         elif kind in ("now_playing", "fetching"):
             self.refresh()
+            if kind == "fetching" and not data and self.details_no:
+                self.load_details()  # where it is now, with the board
         elif kind == "muted":
             self.show_volume(self.volume.value())
 
@@ -422,10 +698,16 @@ class Dashboard(QWidget):
         self.refresh_queue_times()
 
     def show_queue_panel(self, visible: bool):
-        self.queue_card.setVisible(visible)
         if visible:
-            total = sum(self.split.sizes())
-            self.split.setSizes([max(0, total - QUEUE_WIDTH), QUEUE_WIDTH])
+            self.details_no = None  # the queue takes the details' place
+            self.side_pages.setCurrentWidget(self.queue_card)
+        self.side_pages.setVisible(visible)
+        if visible:
+            self.set_side_width(QUEUE_WIDTH)
+
+    def set_side_width(self, width: int):
+        total = sum(self.split.sizes())
+        self.split.setSizes([max(0, total - width), width])
 
     # ---- redrawn every REFRESH_MS ----
 
@@ -644,6 +926,174 @@ class Dashboard(QWidget):
         if stn_code != self.engine.stn_code:
             self.engine.set_station(stn_code, stn_name)
             self.show_station()
+            if self.details_no:
+                self.close_details()  # its train isn't on this board
+
+    # ---- train details ----
+
+    def board_double_clicked(self, row: int, col: int):
+        if col in (PF_COLUMN, PLAY_COLUMN) or row >= len(self.board_rows):
+            return  # the platform is edited there, play has its button
+        self.open_details(self.board_rows[row]["no"])
+
+    def open_details(self, train_no: str):
+        new = train_no != self.details_no
+        if new:
+            self.details_no = train_no
+            self.details = None
+            self.open_gaps = set()
+            self.route_rows = []
+            self.details_table.setRowCount(0)
+            name = next(r["name"] for r in self.board_rows if r["no"] == train_no)
+            self.details_title.setText(f"{train_no}  {name}")
+            self.details_banner.setText("Fetching where it is…")
+            self.show_note("")
+        # the queue button shows off, pressing it brings the queue back
+        self.queue_btn.blockSignals(True)
+        self.queue_btn.setChecked(False)
+        self.queue_btn.blockSignals(False)
+        self.side_pages.setCurrentWidget(self.details_card)
+        self.side_pages.show()
+        self.set_side_width(DETAILS_WIDTH)
+        self.load_details(new)
+
+    def close_details(self):
+        if self.queue_btn.isChecked():
+            self.show_queue_panel(True)
+        else:
+            self.queue_btn.setChecked(True)  # shows the queue
+
+    def load_details(self, new: bool = False):
+        if self.details_task and not self.details_task.done() and not new:
+            return  # the last one is still on its way
+        self.details_task = asyncio.ensure_future(self.fetch_details(self.details_no))
+
+    async def fetch_details(self, train_no: str):
+        self.details_spinner.show()
+        try:
+            details = await self.engine.train_details(train_no)
+        finally:
+            if self.details_task is asyncio.current_task():
+                self.details_spinner.hide()
+        if train_no != self.details_no:
+            return  # closed, or another train opened meanwhile
+        if details:
+            first = self.details is None
+            self.details = details
+            self.show_details(first)
+        elif not any(row["no"] == train_no for row in self.board_rows):
+            self.show_note("Not on the board any more")
+        else:
+            self.show_note("Couldn't fetch where it is, the log says why")
+
+    def show_details(self, first: bool):
+        details = self.details
+        table = self.details_table
+        theme = current_theme()
+        self.details_banner.setText(
+            details["banner"] or "No running status for this train"
+        )
+        self.show_note("")
+        self.route_rows = route_rows(details["stops"], details["start"])
+        table.setRowCount(len(self.route_rows))
+        for i, row in enumerate(self.route_rows):
+            items = [table_item("") for _ in DETAILS_COLUMNS]
+            if row["kind"] == "gap":
+                items[STATION_COLUMN].setForeground(QColor(theme["muted"]))
+                items[STATION_COLUMN].setToolTip("Click to show or hide them")
+            elif row["kind"] == "via":
+                stn = row["stn"]
+                table.setRowHeight(i, VIA_HEIGHT)
+                top = (VIA_HEIGHT - LINE) // 2
+                name = stn["name"].title()
+                kind = "bold" if stn["here"] else "small"
+                colour = theme["text"] if stn["here"] else theme["muted"]
+                self.set_lines(items[STATION_COLUMN], [(name, colour, kind)], top)
+                items[STATION_COLUMN].setToolTip(name)
+                if stn["arr"]["kind"] == "time":
+                    when = stn["arr"]["time"]
+                    line = (f"{when:%H:%M}", theme["text"], "normal")
+                    self.set_lines(items[ARR_COLUMN], [line], top)
+                    items[ARR_COLUMN].setToolTip(f"Actual, {when.day} {when:%b}")
+            else:
+                stop = row["stn"]
+                table.setRowHeight(i, row["height"])
+                stn = self.stations.get(stop["code"])
+                name = station_name(stn) if stn else stop["name"].title()
+                colour = theme["muted"] if stop["passed"] else theme["text"]
+                lines = []
+                if row["label"]:
+                    lines.append((row["label"], theme["muted"], "label"))
+                lines.append((name, colour, "bold" if stop["here"] else "normal"))
+                pf = f"PF {stop['pf']}" if stop["pf"] else ""
+                lines.append((pf, theme["muted"], "small"))
+                self.set_lines(items[STATION_COLUMN], lines, PAD)
+                tip = f"{name} ({stop['code']})" if stop["code"] else name
+                items[STATION_COLUMN].setToolTip(tip)  # cut short when it's long
+                top = PAD + (LABEL if row["label"] else 0)  # level with the name
+                for col, cell, sch, late in (
+                    (ARR_COLUMN, stop["arr"], stop["sch_arr"], stop["arr_late"]),
+                    (DEP_COLUMN, stop["dep"], stop["sch_dep"], stop["dep_late"]),
+                ):
+                    lines, tip = time_lines(cell, sch, late, theme)
+                    self.set_lines(items[col], lines, top)
+                    items[col].setToolTip(tip)
+            for col, item in enumerate(items):
+                table.setItem(i, col, item)
+        self.show_gaps()
+        table.resizeColumnsToContents()
+        if first:
+            # once the table has laid the rows out, or it has nowhere to go
+            QTimer.singleShot(0, self.scroll_to_train)
+
+    def set_lines(self, item: QTableWidgetItem, lines: list, top: int):
+        item.setData(Qt.ItemDataRole.UserRole, {"lines": lines, "top": top})
+
+    def show_note(self, text: str):
+        self.details_note.setText(text)
+        self.details_note.setVisible(bool(text))
+
+    def show_gaps(self):
+        # folded gaps hide their stations, the chevron says which way it goes
+        table = self.details_table
+        for i, row in enumerate(self.route_rows):
+            folded = row["halt"] not in self.open_gaps
+            if row["kind"] == "via":
+                table.setRowHidden(i, folded)
+            elif row["kind"] == "gap":
+                train_in = folded and row["fraction"] is not None
+                table.setRowHeight(i, GAP_TRAIN_HEIGHT if train_in else GAP_HEIGHT)
+                count = row["count"]
+                text = f"{'Show' if folded else 'Hide'} {count} station"
+                item = table.item(i, STATION_COLUMN)
+                item.setText(text + ("s" if count > 1 else ""))
+                item.setIcon(icon("closed" if folded else "open"))
+        table.viewport().update()  # the route line changes too
+
+    def scroll_to_train(self):
+        # the scroll bar only learns how far it goes once the rows are laid out
+        self.details_table.updateGeometries()
+        for i, row in enumerate(self.route_rows):
+            if self.details_table.isRowHidden(i):
+                continue  # in a folded gap, the gap row has it
+            at_gap = row["kind"] == "gap" and row["fraction"] is not None
+            folded = row["halt"] not in self.open_gaps
+            if (at_gap and folded) or (row["kind"] != "gap" and row["stn"]["here"]):
+                item = self.details_table.item(i, STATION_COLUMN)
+                self.details_table.scrollToItem(
+                    item, QAbstractItemView.ScrollHint.PositionAtCenter
+                )
+                return
+
+    def details_clicked(self, row: int, col: int):
+        if row >= len(self.route_rows) or self.route_rows[row]["kind"] != "gap":
+            return
+        halt = self.route_rows[row]["halt"]
+        if halt in self.open_gaps:
+            self.open_gaps.discard(halt)
+        else:
+            self.open_gaps.add(halt)
+        self.show_gaps()
 
     # ---- log panel ----
 

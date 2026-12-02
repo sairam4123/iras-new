@@ -1,14 +1,24 @@
 import datetime
-from pathlib import Path
+import re
+import urllib.parse
 
 import bs4
-import parsedatetime
 
 from etrainlib.constants import (
-    CACHE_FOLDER,
     ETrainAllTrainsConfig,
     ETrainArrivalDepartureConfig,
 )
+
+# "13:17, 01 Dec 2026 (-2:50h)", the bracket is the delay for a time already
+# run, (ETA) / (ETD) for one still expected
+RS_TIME = re.compile(r"(\d{1,2}:\d{2}), (\d{1,2} \w{3})\s*(\d{4})\s*(?:\(([^)]*)\))?")
+RS_KINDS = {  # what a running status cell says instead of a time
+    "SOURCE": "source",
+    "DESTINATION": "destination",
+    "CANCELLED": "cancelled",  # the whole train
+    "CANCEL": "cancel",  # a partially cancelled stretch
+    "DIVERTED": "diverted",
+}
 
 
 def parse_schedule(dt):
@@ -21,52 +31,71 @@ def parse_schedule(dt):
     return _time, day
 
 
-def parse_running_status_arr_dep(sta_entry_arr_dep):
-    scheduled_arr, actual_arr = None, None
-    scheduled_dept, actual_dept = None, None
-    arr = sta_entry_arr_dep[0]
-    if arr.lower().startswith("source"):
-        scheduled_arr, actual_arr = parse_running_status(arr)
-    elif arr.lower().startswith(("diverted", "cancel")):
-        pass  # FIXME: we handle this later.
-    else:
-        arr = sta_entry_arr_dep[0:3]
-        scheduled_arr, actual_arr = parse_running_status(*arr)
-    if isinstance(scheduled_arr, str) and scheduled_arr.lower().startswith("source"):
-        dept = sta_entry_arr_dep[1:4]
-        scheduled_dept, actual_dept = parse_running_status(*dept)
-    else:
-        dept = sta_entry_arr_dep[3]
-        if dept.lower().startswith("dest"):
-            scheduled_dept, actual_dept = parse_running_status(dept)
-        elif dept.lower().startswith(("diverted", "cancel")):
-            pass  # FIXME: we handle this later,
-        else:
-            dept = sta_entry_arr_dep[3:6]
-            scheduled_dept, actual_dept = parse_running_status(*dept)
-
-    return scheduled_arr, actual_arr, scheduled_dept, actual_dept
+def parse_live_link(link) -> tuple[str | None, datetime.date | None]:
+    # the train name's link on the board: live="train=N&atstn=SRC&date=dd-mm-yyyy&final=1"
+    if not link:
+        return None, None
+    query = urllib.parse.parse_qs(link.get("live", ""))
+    stn = query.get("atstn", [None])[0]
+    try:
+        date = datetime.datetime.strptime(query["date"][0], "%d-%m-%Y").date()
+    except (KeyError, ValueError):
+        date = None
+    return stn, date
 
 
-def parse_running_status(dt, year=None, delay=None):
-    if dt.lower().startswith("source") and year is None and delay is None:
-        return "Source", "N/A"
-    if dt.lower().startswith("dest") and year is None and delay is None:
-        return "Destination", "N/A"
-    _time = datetime.datetime.strptime(f"{dt}, {year}", "%H:%M, %d %b, %Y")
-    if delay:
-        if delay == "(RT)":
-            return _time, _time
-        else:
-            return _time, parse_time_delta(delay, _time)
-    return None, None
+def parse_rs_cell(text: str) -> dict:
+    # a time with its bracket, or a word like CANCEL, or "--" for nothing
+    text = " ".join(text.split())
+    match = RS_TIME.match(text)
+    if match:
+        hhmm, day_month, year, note = match.groups()
+        when = datetime.datetime.strptime(
+            f"{hhmm} {day_month} {year}", "%H:%M %d %b %Y"
+        )
+        note = note or ""
+        return {
+            "kind": "time",
+            "time": when,
+            "note": note,
+            "actual": note not in ("ETA", "ETD"),
+        }
+    kind = next(
+        (kind for word, kind in RS_KINDS.items() if text.upper().startswith(word)),
+        "none",
+    )
+    return {"kind": kind, "time": None, "note": "", "actual": False}
 
 
-def parse_time_delta(delay, src=datetime.datetime.now()):
-    cal = parsedatetime.Calendar()
-
-    actual, _ = cal.parseDT(delay, sourceTime=src)
-    return actual
+def parse_rs_row(table_row) -> dict:
+    # a running status row, a halting station (odd / even) or one it runs through (itmd)
+    tds = table_row.find_all("td", recursive=False)
+    number = tds[0].get_text(strip=True)
+    circle = tds[1].find("div", class_="vcircle")
+    marker = tds[1].find("div", class_="vtrain")
+    name = tds[2].find("div", class_="fixwelps")
+    kms = tds[2].find("div", class_="fixw70")
+    pf = re.search(r"Platform:\s*(\S+)", tds[2].get_text(" "))
+    try:
+        kms = int(kms.get_text(strip=True).split(" ")[0])
+    except (AttributeError, ValueError):
+        kms = None
+    # A and D labels in one cell, their times in the same order in the next
+    labels = [div.get_text(strip=True) for div in tds[3].find_all("div")]
+    cells = [div.get_text(" ") for div in tds[-1].find_all("div", recursive=False)]
+    times = dict(zip(labels, cells))
+    return {
+        "halt": "itmd" not in (table_row.get("class") or []),
+        "index": number if number.isdigit() else None,
+        "name": name.get_text(strip=True) if name else "",
+        "kms": kms,  # from where the train is now, minus behind it
+        "pf": pf.group(1) if pf else "",
+        "passed": bool(circle and "vcircle-g" in circle.get("class", [])),
+        "here": marker is not None,
+        "running": bool(marker and "vtrainrun" in marker.get("class", [])),
+        "arr": parse_rs_cell(times.get("A", "")),
+        "dep": parse_rs_cell(times.get("D", "")),
+    }
 
 
 class ETrainParser:
@@ -75,10 +104,12 @@ class ETrainParser:
         soup = bs4.BeautifulSoup(json_resp["data"], "html.parser")
         parsed_trains = []
         for table_row in soup.findAll("tr"):
-            table_row: bs4.PageElement
+            table_row: bs4.Tag
             train_info = table_row.find_all_next("td")
             train_info = [x.get_text().strip() for x in train_info]
-            # print("DEBUG:", train_info)
+            start_stn, start_date = parse_live_link(
+                table_row.find("a", attrs={"live": True})
+            )
             train_info = {
                 "train_no": train_info[0],
                 "train_name": train_info[1],
@@ -92,6 +123,9 @@ class ETrainParser:
                 "exp_arr_delay": train_info[9],
                 "exp_dept": train_info[10],
                 "exp_dept_delay": train_info[11],
+                # get_running_status's arguments for the run that's on the board
+                "start_stn": start_stn,
+                "start_date": start_date,
             }
             if config.exclude_local and "LOCAL" in train_info["train_name"]:
                 continue
@@ -155,39 +189,28 @@ class ETrainParser:
 
     @staticmethod
     def _parse_running_status_data(json_resp):
+        # every station on the route in order, the train's position is the row
+        # with "here", a not started or cancelled train has none
         train_soup = bs4.BeautifulSoup(json_resp["data"], "html.parser")
+        status = {"banner": "", "age": None, "stations": []}
+        banner = train_soup.select_one("td.hodd")
+        if banner:
+            status["banner"] = " ".join(banner.get_text(" ").split())
+        old = train_soup.find(string=re.compile("old data"))
+        if old:
+            age = re.search(r"Updated (.+ ago)", old)
+            status["age"] = age.group(1).strip() if age else old.strip()
         sublowerdata = train_soup.find(id="sublowerdata")
-        if not sublowerdata:
-            return []
-        table_rows = (
-            sublowerdata.find("table")
-            .find_next_sibling("table")
-            .find_all("tr", attrs={"class": ["odd", "even"]})
-        )
-        stns = []
-        for table_row in table_rows:
-            table_row: bs4.PageElement
-            running_stn_info = [
-                x.strip()
-                for x in table_row.get_text(" ; ").split(" ; ")
-                if not (x.isspace() or x.startswith("+ "))
-            ]
-            pf = running_stn_info[3].split(":")[1].strip()
-            scheduled_arr, actual_arr, scheduled_dept, actual_dept = (
-                parse_running_status_arr_dep(running_stn_info[6:])
-            )
-            stn = {
-                "index": running_stn_info[0],
-                "name": running_stn_info[1],
-                "s_dist": running_stn_info[2],
-                "pf": pf,
-                "tt_arr": scheduled_arr,
-                "act_arr": actual_arr,
-                "tt_dept": scheduled_dept,
-                "act_dept": actual_dept,
-            }
-            stns.append(stn)
-        return stns
+        first = sublowerdata.find("table") if sublowerdata else None
+        route = first.find_next_sibling("table") if first else None
+        if not route:
+            return status
+        for table_row in route.find_all("tr", recursive=False):
+            classes = table_row.get("class") or []
+            if not {"odd", "even", "itmd"} & set(classes):
+                continue  # the heading
+            status["stations"].append(parse_rs_row(table_row))
+        return status
 
     @staticmethod
     def _parse_all_trains_data(json_resp, config: ETrainAllTrainsConfig):

@@ -53,6 +53,43 @@ def clock_text(when: datetime.datetime | None, cur_time: datetime.datetime) -> s
     return f"{when:%H:%M} ({when.day} {when:%b})"
 
 
+def late_text(minutes: int | None) -> str:
+    # minus is early, the running status's delays are worked out in minutes
+    if minutes is None:
+        return ""
+    text = delay_text(f"{abs(minutes) // 60}:{abs(minutes) % 60:02d}")
+    return text.replace("late", "early") if minutes < 0 else text
+
+
+def short_delay(minutes: int | None) -> str:
+    # "+13m" late, "-2m" early, "+2h 50m", nothing when it's on time
+    if not minutes:
+        return ""
+    sign = "+" if minutes > 0 else "-"
+    hr, min_ = divmod(abs(minutes), 60)
+    if not hr:
+        return f"{sign}{min_}m"
+    return f"{sign}{hr}h {min_}m" if min_ else f"{sign}{hr}h"
+
+
+def sch_text(when: datetime.datetime | None, start: datetime.date | None) -> str:
+    # the day of the run only after the first, like the schedule
+    if when is None:
+        return "–"
+    day = (when.date() - start).days + 1 if start else 1
+    return f"{when:%H:%M}" if day <= 1 else f"{when:%H:%M} (Day {day})"
+
+
+RS_WORDS = {"cancel": "Cancelled", "cancelled": "Cancelled", "diverted": "Diverted"}
+
+
+def rs_text(cell: dict, cur_time: datetime.datetime) -> str:
+    # a running status time, or why there isn't one
+    if cell["kind"] == "time":
+        return clock_text(cell["time"], cur_time)
+    return RS_WORDS.get(cell["kind"], "–")
+
+
 def board_delay(row: dict) -> str:
     # how late it arrives, or leaves for trains that start here
     return delay_text(row["arr_delay"] if row["exp_arr"] else row["dep_delay"])
