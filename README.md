@@ -15,13 +15,20 @@ IRAS (Intelligent Railways Announcement System) is an automated train announceme
 
 It is the successor to the [Indian\_Railways\_Announcement\_System](https://github.com/sairam4123/Indian_Railways_Announcement_System), first built in 2020 as the announcement system for ITS, an earlier personal train simulator project. Its development is described under [History](#history).
 
+<p align="center">
+  <img src="assets/screenshots/dashboard.png" alt="The IRAS dashboard at Vijayawada Junction, playing an arrival announcement, with the live board and the announcement queue" width="900">
+</p>
+
 ## Features
 
 - **Live station monitoring**: tracks real-time arrivals and departures at any Indian Railways station.
 - **Multilingual announcements**: every announcement is delivered in Tamil, Hindi, and English, each following its own natural word order.
 - **Context-aware messages**: announces expected arrivals, imminent arrivals, trains on platform, and departures, based on each train's timings and whether it originates, terminates, or passes through the station.
+- **Running status**: announcements say whether a train is running on time or late, and by how much.
 - **Authentic announcement content**: train numbers are read digit by digit, significant via stations are chosen using the RDSO station classification, and coach positions are announced in advance.
-- **Priority scheduling**: urgent announcements take precedence. Each stage of a train's approach is announced a set number of times, repeated at intervals while the stage lasts, and promoted in priority if it waits too long to play.
+- **Priority scheduling**: urgent announcements take precedence. Each stage of a train's approach is announced a set number of times, repeated at intervals while the stage lasts, and promoted in priority if it waits too long to play. Announcements of equal priority take turns.
+- **Operator corrections**: a train's platform and expected times can be set by hand.
+- **Train details**: any train's current position and route, with scheduled and actual times.
 - **Configurable stages**: the priority, number of plays, spacing, repeat interval, ageing, and coach position announcements of every stage can be changed without editing code.
 - **Desktop dashboard**: a Qt window showing the live board, the announcement queue, and the announcement being played, with a map for choosing the station and a page for settings.
 - **Console interface**: a command prompt offering the same functions as the dashboard, for use without a graphical environment.
@@ -38,6 +45,8 @@ It is the successor to the [Indian\_Railways\_Announcement\_System](https://gith
 **Console application (2026).** Announcements were rebuilt from individually cached phrases and per-language templates that follow each language's own word order (June and July 2026). The project became a console application for use at a station rather than in Discord, with repeat limits and cooldowns governing playback, and station selection with autocomplete (August 2026).
 
 **Shared engine and dashboard (November 2026).** The Discord bot was retired, and the announcement logic was moved into a shared engine that drives both the console and a new Qt desktop dashboard. Scheduling was redesigned around an editable stage table, and spoken station names were drawn from Wikidata.
+
+**Running status and operator corrections (2026).** Announcements began to state whether a train is running on time or late. A details panel showing a train's position and route was added, expected times could be set by hand, and announcing could be stopped and started.
 
 ## Getting Started
 
@@ -94,8 +103,20 @@ On first launch, a built application copies its station list and phrase cache in
 The dashboard is divided into three areas:
 
 - **Now playing**: the announcement being played, with its progress, pause and skip buttons, and the volume. Selecting the speaker icon mutes and unmutes playback; moving the volume slider also unmutes it.
-- **Trains**: the live board, with each train's platform, scheduled and expected times, delay, and current announcement stage. Double-clicking a platform sets it manually; the manual platform is used in announcements until it is cleared or the train leaves the board. The play button on a row announces that train immediately.
+- **Trains**: the live board, with each train's platform, scheduled and expected times, delay, and current announcement stage. Double-clicking a platform or an expected time sets it by hand (shown in bold, see [Scheduling](#scheduling)); double-clicking elsewhere on a row opens the train's details. The play button announces the train immediately; a spinner replaces it while the announcement is being made.
 - **Queue**: the announcements waiting to be played, in playing order, with the number of plays left and the time until the next one. Selecting a train in either the board or the queue highlights all of its entries in both.
+
+**Train details** replace the queue while open: the train's route as a timeline, with scheduled times above actual or expected ones (red when late, green when early), stations without a halt folded away, and a marker at the current position. The panel refreshes with every fetch.
+
+<p align="center">
+  <img src="assets/screenshots/train-details.png" alt="The details panel for 12840 Howrah Mail, running about an hour late, with the train marker between Ongole and Chirala" width="900">
+</p>
+
+**Stop** ends fetching and announcing and clears the board and queue; **Start** resumes the same station. **Back** opens the map, which marks the announcing station with a speaker and has its own **Stop** button.
+
+<p align="center">
+  <img src="assets/screenshots/map.png" alt="The station map around Vijayawada Junction, with the announcing station marked by a speaker" width="900">
+</p>
 
 ## Using the Console
 
@@ -107,12 +128,32 @@ The console prints log lines as they occur and keeps a status line showing the a
 | `pause`, `resume`, `skip` | Hold, continue, or stop the announcement being played. |
 | `vol [0-100]`, `mute` | Show or set the volume, or mute and unmute playback. |
 | `announce <train>` | Announce a train immediately. |
-| `pf <train> [pf]` | Set a train's platform manually, or clear it. |
+| `info <train>` | Show a train's running status and route; `>>` marks its current position. |
+| `pf <train> [pf]` | Set a train's platform by hand, or clear it. |
+| `arr <train> [HH:MM]`, `dep <train> [HH:MM]` | Set a train's expected arrival or departure by hand, or clear it. |
 | `fetch`, `clear` | Fetch the board now, or empty the queue. |
+| `ignore [word]` | List the words that exclude a train from the board, or switch one on or off. |
 | `settings`, `set <name> <value>`, `defaults` | Show, change, or reset the settings described under [Settings](#settings). |
-| `station <name>` | Switch to another station. |
+| `station <name>` | Switch to another station, starting it if announcing was stopped. |
+| `stop`, `start` | Stop fetching and announcing, or start the same station again. |
 
-Type `help` for the complete list.
+Type `help` for the complete list. In the output of `trains`, an asterisk marks a platform or time set by hand.
+
+Example output at Vijayawada Junction (shortened):
+
+```text
+iras> trains
+ 17248  DMM NS EXP               DMM → NS     PF 4    arr 01:25 / 01:25  dep 01:35 / 01:35  On time          SHORTLY
+ 12761  TPTY KRMR  EXP           TPTY → KRMR  PF 10   arr 01:40 / 01:40  dep 01:50 / 01:50  On time          ARRIVAL
+ 12840  HOWRAH MAIL              MAS → HWH    PF 7    arr 01:20 / 02:13  dep 01:30 / 02:18  53 min late
+iras> info 12840
+12840  HOWRAH MAIL
+Train is running late by 1:07 Hours when it departed JANDRAPETA (JAQ) at 01:12 03-Dec-2026.
+      4  ONGOLE                 PF 1   arr         22:58 / 00:33          dep         23:00 / 00:38          1 h 35 min late
+ >>   -  JANDRAPETA –
+      5  CHIRALA                PF 4   arr         23:38 / 00:47          dep         23:40 / 00:48          1 h 9 min late
+      8  VIJAYAWADA JN          PF 7   arr 01:20 (Day 2) / 02:13          dep 01:30 (Day 2) / 02:18          53 min late
+```
 
 ## Settings
 
@@ -126,6 +167,10 @@ Settings are changed on the dashboard's settings page, or with the console's `se
 | **Sounds** | The chime played before train and coach position announcements, how many times it is played, and its gain. |
 
 Changes to the languages, pause, speed, or chimes rebuild the audio of the announcements already queued. Explanations of each setting are available from the information icon beside each heading.
+
+<p align="center">
+  <img src="assets/screenshots/settings.png" alt="The Announcements page of the settings, showing the editable stage table" width="900">
+</p>
 
 ## Architecture
 
@@ -152,13 +197,15 @@ flowchart TD
 
     subgraph PLAY["3 · Scheduling and playback (iras/engine.py)"]
         FETCH["Fetch loop<br/>Every 70 s"] --> QUEUE[["Queue<br/>One entry per train"]]
+        FETCH --> BLOOP["Build loop<br/>Audio, in playing order"]
         STG[("stages.py<br/>Stage table")] --> QUEUE
         QUEUE --> PLY["Play loop<br/>Priority, ageing, repeats"]
         PLY --> PLR["player.py<br/>Playback"]
     end
 
-    ET -->|live board, schedules,<br/>coach positions| FETCH
+    ET -->|live board, schedules,<br/>coach positions, running status| FETCH
     FETCH --> TIM
+    BLOOP --> BLD
     BLD -->|announcement audio| QUEUE
     UI(["console.py / gui/"]) <-->|commands, events| FETCH
     PLR --> OUT(["Local / station speakers"])
@@ -170,18 +217,19 @@ This section describes the pipeline from live train data to a played announcemen
 
 ### Execution Model
 
-The `Engine` class in `iras/engine.py` runs two concurrent asyncio tasks:
+The `Engine` class in `iras/engine.py` runs three concurrent asyncio tasks:
 
-- **Fetch loop** (`fetch_loop`): every 70 seconds (configurable), or immediately when requested, fetches the live arrivals/departures board for the selected station, determines each train's announcement stage, and builds an announcement for every train whose stage or details have changed. Each new announcement replaces the train's entry in the queue.
+- **Fetch loop** (`fetch_loop`): every 70 seconds (configurable), or immediately when requested, fetches the live arrivals/departures board for the selected station, determines each train's announcement stage, and queues every train whose stage or details have changed, replacing its earlier entry.
+- **Build loop** (`build_loop`): makes the audio of the queued trains, the one that will play first being made first. Until a train's new audio is ready, its previous audio, if any, continues to play.
 - **Play loop** (`play_loop`): selects the next announcement that is due, according to the rules described under [Scheduling](#scheduling), and plays it through `iras/player.py`.
 
-Audio generation runs in worker threads, so the two loops operate independently: generating new announcements does not delay playback, and playback does not delay the next fetch.
+Audio generation runs in worker threads, so the loops operate independently: making announcements delays neither playback nor the next fetch.
 
 The engine has no user interface of its own. The console and the dashboard send it commands (fetch, skip, pause, play a train now, set a platform, change the volume or settings) and display the events it reports (log lines, the board, the queue, the announcement being played).
 
 ### Data Acquisition
 
-Live station data is fetched from [etrain.info](https://etrain.info) over HTTP. BeautifulSoup parses the HTML embedded in the JSON responses into structured fields: train number, name, source, destination, timings, and platform. If etrain.info requests a captcha, it is displayed in the terminal, or as a dialog in the dashboard, for the user to solve.
+Live station data is fetched from [etrain.info](https://etrain.info) over HTTP. BeautifulSoup parses the HTML embedded in the JSON responses into structured fields: train number, name, source, destination, timings, and platform. A train's running status is fetched in the same way for the train details. If etrain.info requests a captcha, it is displayed in the terminal, or as a dialog in the dashboard, for the user to solve.
 
 ### Announcement Classification
 
@@ -191,15 +239,21 @@ Trains whose names contain an excluded word (local, MEMU, fast EMU, and parcel s
 | --- | --- | --- |
 | **Originating** (departure only) | < 3 min to departure | Ready for departure |
 | | < 60 min to departure | Scheduled to depart |
-| **Terminating** (arrival only) | < 3 min to arrival | Arriving on platform |
-| | < 10 min | Will arrive shortly |
+| **Terminating** (arrival only) | < 2 min to arrival | Arriving on platform |
+| | < 7 min | Will arrive shortly |
 | | < 30 min | Expected to arrive |
 | **Passing through** (arrival and departure) | < 2 min to arrival | Arriving on platform |
-| | < 10 / < 30 min to arrival | Arriving shortly / Expected |
+| | < 7 / < 30 min to arrival | Arriving shortly / Expected |
 | | Arrived, > 2 min to departure | Is on platform |
 | | < 3 min to departure | Ready for departure |
 
 Passing-through trains use the `*_middle` templates, which state both the origin and the destination of the train. Records with inconsistent timings (arrival after departure, or both times in the past) are discarded.
+
+### Running Status
+
+From 30 to 12 minutes before its expected arrival, a train's "Expected to arrive" announcement also states its running status; from 12 to 7 minutes it gives only the time and platform. A train more than 5 minutes late is announced as running late, by its delay in hours and minutes; otherwise it is announced as running on time. "Ready for departure" states the delay only when the departure is more than 5 minutes late. `ann_type_for` in `iras/timing.py` chooses the template, so the stages themselves are unchanged. For example:
+
+> Your kind attention please! Train number one two eight four zero, howrah mail, bound for howrah, coming from chennai central, via …, is running late by 53 minutes and is expected to arrive here on platform number 7 at 2 hours 13 minutes.
 
 ### Via Station Selection
 
@@ -213,7 +267,7 @@ Each retrieved schedule is also merged into `stations.json`, so the station list
 
 ### Text Normalisation
 
-Names returned by etrain.info contain abbreviations that would otherwise be spelled out letter by letter by the TTS engine. `iras/names.py` expands train-name abbreviations (`SF` → Superfast, `EXP` → Express, `JS` → Jan Shatabdi, `VB EXP` → Vande Bharat Express, …) and station-name abbreviations (`CNTL` → Central, `CANTT` → Cantonment, `RD` → Road, …), and replaces station codes in train names with full station names, so that `MS QLN EXP` is announced as "Chennai Egmore Kollam Express". Train names are expanded word by word, so an abbreviation is never replaced inside a longer word.
+Names returned by etrain.info contain abbreviations that would otherwise be spelled out letter by letter by the TTS engine. `iras/names.py` expands train-name abbreviations (`SF` → Superfast, `EXP` → Express, `JS` → Jan Shatabdi, `VB EXP` → Vande Bharat Express, …) and station-name abbreviations (`CNTL` → Central, `CANTT` → Cantonment, `RD` → Road, …), and replaces station codes in train names with full station names, so that `MS QLN EXP` is announced as "Chennai Egmore Kollam Express". Train names are expanded word by word, so an abbreviation is never replaced inside a longer word. A word that is said as written but looks like a code or abbreviation is logged once per run (e.g. `Unknown word in train name VSKP GARIB RATH: RATH, said as is`), so that an entry can be added for it.
 
 The spoken name of a station is chosen in the following order:
 
@@ -323,7 +377,7 @@ How each stage is played is defined by the stage table in `iras/stages.py`, whic
 | Scheduled to depart | 6 | 2 | 90 s | 7 min | 10 min | yes |
 | Coach positions | 5 | 1 | 0 s | 5 min | 10 min | – |
 
-- **Priority**: among the announcements that are due, the one with the lowest priority number plays first. Ties are broken by the train's event time, so the train due soonest plays first.
+- **Priority**: among the announcements that are due, the one with the lowest priority number plays first. Among equal priorities, the announcement with the fewest plays so far in its current set plays first, so that trains take turns; remaining ties go to the train due soonest.
 - **Plays and gap**: on entering a stage, the announcement is played the given number of times, with the gap between plays.
 - **Repeat**: after the last play, the announcement is played again after this interval, for as long as the train remains in the stage. The repeat interval is therefore the longest time a passenger who has just arrived at the station waits to hear about a train.
 - **Age**: an announcement that has been due for this long without playing, because higher-priority announcements kept playing first, is promoted by one priority level, and by one more level for each further interval, up to priority 1. This prevents lower-priority announcements from being held back indefinitely when the queue is busy.
@@ -334,12 +388,13 @@ For the stages marked above, the engine also retrieves the train's **coach posit
 
 Announcing a train immediately, from the dashboard's play button or the console's `announce` command, interrupts the announcement being played. The requested announcement plays once, and the interrupted announcement then plays again from the beginning.
 
+**Times and platforms set by hand** replace etrain.info's values on the board, in the choice of stage, and in the announcements. The delay is worked out again from a time set by hand. An arrival after the departure, or a departure before the arrival, is refused. A value set by hand lasts until it is cleared, the train leaves the board, the station changes, or IRAS restarts; a time is also cleared when etrain.info's own value for it changes.
+
 ## Future Improvements
 
-- Support for rescheduled, diverted, and cancelled trains.
+- Announcements for platform changes, rescheduled departures, cancellations, and diversions.
 - Enhanced polling mechanism for optimised API calls based on train proximity.
 - Improved batching of announcements to minimise redundancy.
-- Support for late arriving trains.
 - Fuller operator control, such as holding or editing individual announcements.
 - Advanced error handling for network issues or incomplete data.
 - Multi-station management for more complex scenarios.
