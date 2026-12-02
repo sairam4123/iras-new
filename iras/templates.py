@@ -597,6 +597,7 @@ arrival_on_time = {
         "{train[src]}",
         "{cache[coming_from_train]}",
         "{cache[running_on_time]}",
+        "{cache[this_train]}",
         "{train[arr_hr]}",
         "{cache[hour_marker]}",
         "{train[arr_min]}",
@@ -652,6 +653,7 @@ arrival_late = {
         "{cache[coming_from_train]}",
         "{train[arr_delay]}",
         "{cache[running_late]}",
+        "{cache[this_train]}",
         "{train[arr_hr]}",
         "{cache[hour_marker]}",
         "{train[arr_min]}",
@@ -676,7 +678,7 @@ arrival_late = {
         "{cache[minute_marker]}",
         "{cache[platform_label]}",
         "{train[pf]}",
-        "{cache[will_arrive]}",
+        "{cache[expected_arrival]}",
     ],
 }
 
@@ -715,6 +717,7 @@ arrival_middle_on_time = {
         "{cache[bound_for]}",
         "{cache[train]}",
         "{cache[running_on_time]}",
+        "{cache[this_train]}",
         "{train[arr_hr]}",
         "{cache[hour_marker]}",
         "{train[arr_min]}",
@@ -784,6 +787,7 @@ arrival_middle_late = {
         "{cache[train]}",
         "{train[arr_delay]}",
         "{cache[running_late]}",
+        "{cache[this_train]}",
         "{train[arr_hr]}",
         "{cache[hour_marker]}",
         "{train[arr_min]}",
@@ -813,7 +817,7 @@ arrival_middle_late = {
         "{cache[minute_marker]}",
         "{cache[platform_label]}",
         "{train[pf]}",
-        "{cache[will_arrive]}",
+        "{cache[expected_arrival]}",
     ],
 }
 
