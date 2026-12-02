@@ -58,6 +58,7 @@ BOARD_COLUMNS = [
 ]
 BOARD_NAME_COLUMN = 1
 PF_COLUMN = 4  # double click to set the platform
+TIME_COLUMNS = {6: "arr", 8: "dep"}  # Exp. arr, Exp. dep, double click to set them
 PLAY_COLUMN = 11
 QUEUE_COLUMNS = ["Train", "Stage", "Left", "Next"]
 QUEUE_STAGE_COLUMN = 1
@@ -121,6 +122,24 @@ def table_item(text: str, tip: str = "", editable=False) -> QTableWidgetItem:
         item.setToolTip(tip)
     if not editable:
         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+    return item
+
+
+def mark_set(item: QTableWidgetItem):
+    # bold, a platform or time set by hand
+    font = item.font()
+    font.setBold(True)
+    item.setFont(font)
+    item.setToolTip("Set by hand, clear it to use etrain.info's")
+
+
+def exp_time_item(when, sch: str, set_by_hand: bool, now) -> QTableWidgetItem:
+    # nothing to set where it starts or ends, the timetable says "--" there
+    editable = sch != "--"
+    tip = "Double click to set the expected time" if editable else ""
+    item = table_item(timing.clock_text(when, now), tip, editable)
+    if set_by_hand:
+        mark_set(item)
     return item
 
 
@@ -367,6 +386,9 @@ class Dashboard(QWidget):
         back_btn.setIcon(icon("back"))
         back_btn.setIconSize(ICON_SIZE)
         back_btn.clicked.connect(lambda: self.on_back())
+        self.stop_btn = QPushButton("Stop", objectName="secondary")
+        self.stop_btn.setIconSize(ICON_SIZE)
+        self.stop_btn.clicked.connect(self.toggle_stop)
         self.fetch_status = QLabel(objectName="detail")
         # wide enough for every countdown, so the buttons don't shift each second
         self.fetch_status.setMinimumWidth(120)
@@ -388,6 +410,7 @@ class Dashboard(QWidget):
         top.addSpacing(8)
         top.addWidget(back_btn)
         top.addWidget(self.station)
+        top.addWidget(self.stop_btn)
         top.addStretch()
         top.addWidget(self.fetch_status)
         top.addWidget(self.fetch_btn)
@@ -451,7 +474,7 @@ class Dashboard(QWidget):
             PLAY_COLUMN, QHeaderView.ResizeMode.Fixed
         )
         self.board_table.setColumnWidth(PLAY_COLUMN, 36)
-        self.board_table.itemChanged.connect(self.pf_edited)
+        self.board_table.itemChanged.connect(self.cell_edited)
         self.board_table.itemSelectionChanged.connect(self.board_selected)
         self.board_table.cellDoubleClicked.connect(self.board_double_clicked)
         # a fetch mid-edit would wipe what's being typed, so it waits for this
@@ -585,6 +608,7 @@ class Dashboard(QWidget):
         self.timer.start()
 
         engine.listeners.append(self.on_event)
+        self.show_stopped()
         self.show_station()
         self.show_board(engine.board)
         self.show_queue(engine.queue_list())
@@ -607,6 +631,19 @@ class Dashboard(QWidget):
                 self.load_details()  # where it is now, with the board
         elif kind == "muted":
             self.show_volume(self.volume.value())
+        elif kind == "stopped":
+            self.show_stopped()
+            self.refresh()
+
+    def show_stopped(self):
+        if self.engine.stopped:
+            self.stop_btn.setText("Start")
+            self.stop_btn.setIcon(icon("play"))
+            self.stop_btn.setToolTip("Start the announcements again")
+        else:
+            self.stop_btn.setText("Stop")
+            self.stop_btn.setIcon(icon("stop"))
+            self.stop_btn.setToolTip("Stop the announcements")
 
     def show_station(self):
         stn = self.stations.get(self.engine.stn_code)
@@ -621,7 +658,7 @@ class Dashboard(QWidget):
     def show_board(self, rows: list[dict]):
         table = self.board_table
         if table.state() == QAbstractItemView.State.EditingState:
-            return  # a platform is being typed, closeEditor redraws after
+            return  # a platform or time is being typed, closeEditor redraws after
         now = datetime.datetime.now()
         self.filling = True
         self.selecting = True  # select_train puts the selection back after
@@ -631,10 +668,7 @@ class Dashboard(QWidget):
         for i, row in enumerate(rows):
             pf = table_item(row["pf"], "Double click to set the platform", True)
             if row["pf_set"]:
-                font = pf.font()
-                font.setBold(True)  # set by hand
-                pf.setFont(font)
-                pf.setToolTip("Set by hand, clear it to use etrain.info's")
+                mark_set(pf)
             values = [
                 table_item(row["no"]),
                 table_item(row["name"]),
@@ -642,9 +676,9 @@ class Dashboard(QWidget):
                 table_item(row["dest"], self.station_tip(row["dest"])),
                 pf,
                 table_item(row["sch_arr"] if row["sch_arr"] != "--" else "–"),
-                table_item(timing.clock_text(row["exp_arr"], now)),
+                exp_time_item(row["exp_arr"], row["sch_arr"], row["arr_set"], now),
                 table_item(row["sch_dep"] if row["sch_dep"] != "--" else "–"),
-                table_item(timing.clock_text(row["exp_dep"], now)),
+                exp_time_item(row["exp_dep"], row["sch_dep"], row["dep_set"], now),
                 table_item(timing.board_delay(row)),
                 table_item(stage_label(row["stage"])),
                 table_item(""),
@@ -730,7 +764,9 @@ class Dashboard(QWidget):
             self.progress.setValue(int(1000 * done / total) if total else 1000)
             self.elapsed.setText(f"{mmss(done)} / {mmss(total)}")
         else:
-            if engine.paused:
+            if engine.stopped:
+                state, text = "STOPPED", "Announcements stopped"
+            elif engine.paused:
                 state, text = "PAUSED", "Queue held"
             elif not engine.queue:
                 state, text = "IDLE", "Queue empty"
@@ -800,8 +836,10 @@ class Dashboard(QWidget):
 
     def refresh_fetch(self):
         engine = self.engine
-        self.fetch_btn.setEnabled(not engine.fetching)
-        if engine.fetching:
+        self.fetch_btn.setEnabled(not engine.fetching and not engine.stopped)
+        if engine.stopped:
+            self.fetch_status.setText("Stopped")
+        elif engine.fetching:
             self.fetch_status.setText("Fetching…")
         elif engine.next_fetch:
             wait = max(0, (engine.next_fetch - datetime.datetime.now()).total_seconds())
@@ -816,9 +854,11 @@ class Dashboard(QWidget):
             self.board_pages.setCurrentIndex(0)
             return
         self.board_pages.setCurrentIndex(1)
-        waiting = engine.fetching or engine.next_fetch is None
+        waiting = not engine.stopped and (engine.fetching or engine.next_fetch is None)
         self.empty_spinner.setVisible(waiting)
-        if waiting:
+        if engine.stopped:
+            text = "Announcements stopped"
+        elif waiting:
             text = "Fetching trains…"
         elif engine.fetch_failed:
             text = "Couldn't fetch the board, the log says why"
@@ -827,6 +867,13 @@ class Dashboard(QWidget):
         self.empty_text.setText(text)
 
     # ---- commands ----
+
+    def toggle_stop(self):
+        engine = self.engine
+        if engine.stopped:
+            engine.set_station(engine.stn_code, engine.stn_name)
+        else:
+            engine.stop()
 
     def toggle_pause(self):
         if self.engine.paused:
@@ -909,10 +956,16 @@ class Dashboard(QWidget):
         if not self.engine.announce(train_no):
             self.engine.log(f"{train_no}: nothing to announce")
 
-    def pf_edited(self, item: QTableWidgetItem):
-        if self.filling or item.column() != PF_COLUMN:
+    def cell_edited(self, item: QTableWidgetItem):
+        if self.filling or item.column() not in (PF_COLUMN, *TIME_COLUMNS):
             return
-        self.engine.set_pf(self.board_rows[item.row()]["no"], item.text())
+        train_no = self.board_rows[item.row()]["no"]
+        if item.column() == PF_COLUMN:
+            self.engine.set_pf(train_no, item.text())
+            return
+        # the date after the time, "18:05 (4 Dec)", is worked out again
+        text = item.text().split("(")[0]
+        self.engine.set_time(train_no, TIME_COLUMNS[item.column()], text)
 
     def open_settings(self):
         self.settings_page.load()
@@ -922,8 +975,8 @@ class Dashboard(QWidget):
         self.pages.setCurrentWidget(self.main_page)
 
     def pick_station(self, stn_code: str, stn_name: str):
-        # picked on the map once the dashboard is up
-        if stn_code != self.engine.stn_code:
+        # picked on the map once the dashboard is up, stopped it starts again
+        if stn_code != self.engine.stn_code or self.engine.stopped:
             self.engine.set_station(stn_code, stn_name)
             self.show_station()
             if self.details_no:
@@ -934,6 +987,9 @@ class Dashboard(QWidget):
     def board_double_clicked(self, row: int, col: int):
         if col in (PF_COLUMN, PLAY_COLUMN) or row >= len(self.board_rows):
             return  # the platform is edited there, play has its button
+        item = self.board_table.item(row, col)
+        if col in TIME_COLUMNS and item.flags() & Qt.ItemFlag.ItemIsEditable:
+            return  # the expected time is edited there
         self.open_details(self.board_rows[row]["no"])
 
     def open_details(self, train_no: str):

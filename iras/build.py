@@ -7,14 +7,19 @@ import pydub
 from . import DATA, ROOT, names, vox
 from .templates import (
     arrival,
+    arrival_late,
     arrival_middle,
+    arrival_middle_late,
+    arrival_middle_on_time,
     arrival_on,
     arrival_on_middle,
+    arrival_on_time,
     arrival_shortly,
     arrival_shortly_middle,
     coach_pos,
     departure,
     departure_ready,
+    departure_ready_late,
     no_info,
     on_platform,
 )
@@ -30,6 +35,12 @@ TYPES = {
     "arrival_on_middle": 9,
     "arrival_middle": 10,
     "no_info": 7,
+    # what a stage's audio is made from instead when it says the delay, not stages
+    "arrival_on_time": 11,
+    "arrival_late": 12,
+    "arrival_middle_on_time": 13,
+    "arrival_middle_late": 14,
+    "departure_ready_late": 15,
 }
 TYPE_NAMES = {ann_type: name for name, ann_type in TYPES.items()}
 
@@ -58,6 +69,11 @@ ann_types_text = {
     TYPES["arrival_middle"]: arrival_middle,
     TYPES["arrival_on_middle"]: arrival_on_middle,
     TYPES["arrival_shortly_middle"]: arrival_shortly_middle,
+    TYPES["arrival_on_time"]: arrival_on_time,
+    TYPES["arrival_late"]: arrival_late,
+    TYPES["arrival_middle_on_time"]: arrival_middle_on_time,
+    TYPES["arrival_middle_late"]: arrival_middle_late,
+    TYPES["departure_ready_late"]: departure_ready_late,
 }
 
 def load():

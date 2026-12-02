@@ -198,6 +198,17 @@ def build_train_metadata(train, arr_time, dep_time):
     return train_info
 
 
+def spoken_delay(minutes: int) -> list[str]:
+    # "2 hours 15 minutes", no hours under an hour and no minutes when it's whole hours
+    hr, min_ = divmod(minutes, 60)
+    words = []
+    if hr:
+        words += [str(hr), "{cache[delay_hours]}"]
+    if min_:
+        words += [str(min_), "{cache[delay_minutes]}"]
+    return words
+
+
 def update_station_map_with(schedule):
     # remember stations seen in train schedules, for codes in later train names
     stations = json.loads(STATION_FILE.read_text())

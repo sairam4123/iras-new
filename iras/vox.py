@@ -50,6 +50,13 @@ texts = {
         "pls_contact_authorities": "Please contact the authorities.",
         "no_information": "has no information available at this time.",
         "coach_position": "Coach position from Engine",
+        "running_on_time": "is running on time",
+        "running_late": "is running late by",
+        "on_time_arrival": "and is scheduled to arrive on",
+        "late_arrival": "and is expected to arrive here on",
+        "late_ready_departure": "and is ready for departure from",
+        "delay_hours": "hours",
+        "delay_minutes": "minutes",
     },
     "ta": {
         "attention": "பயணிகளின் கனிவான கவனத்திற்கு!",
@@ -74,6 +81,12 @@ texts = {
         "deep_regret": "உங்களக்கு ஏற்பட்ட சிரமத்திற்கு நாங்கள் வருந்துகிறோம்.",
         "pls_contact_authorities": "தயவுசெய்து அதிகாரிகளுடன் தொடர்பு கொள்ளவும்.",
         "no_information": "பற்றிய தகவல்கள் இந்த நேரத்தில் கிடைக்கவில்லை.",
+        "running_on_time": "சரியான நேரத்தில் வந்து கொண்டிருக்கிறது,",
+        "running_late": "தாமதமாக வந்து கொண்டிருக்கிறது,",
+        "late_departure": "தாமதமாக,",  # "vandhu kondirukkiradhu" is "is coming"
+        "will_arrive": "-இல் வந்து சேரும்.",
+        "delay_hours": "மணி",
+        "delay_minutes": "நிமிடம்",  # minute_marker is "at ... minutes"
     },
     "hi": {
         "attention": "यात्रिगण कृपया ध्यान दें!",
@@ -95,6 +108,12 @@ texts = {
         "deep_regret": "आपको हुई असुविधा के लिए हमें खेद है।",
         "pls_contact_authorities": "कृपया अधिकारियों से संपर्क करें।",
         "no_information": "पर तकनीकी खराबी के कारण इस समय कोई जानकारी उपलब्ध नहीं है।",
+        "running_on_time": "अपने निर्धारित समय पर चल रही है।",
+        "running_late": "देरी से चल रही है।",
+        "this_train": "यह गाड़ी",
+        "will_arrive": "पर आएगी।",
+        "delay_hours": "घंटे",
+        "delay_minutes": "मिनट",  # minute_marker is "at ... minutes"
     },
 }
 

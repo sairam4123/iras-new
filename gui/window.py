@@ -25,11 +25,13 @@ class Window(QWidget):
         self.pages.addWidget(dashboard)
         self.picker.on_pick = self.pick_station
         self.picker.on_resume = self.show_dashboard
+        self.picker.on_stop = dashboard.engine.stop
         self.show_dashboard()
 
     def show_map(self):
-        # the announcements carry on until another station is picked
-        self.picker.set_running([self.dashboard.engine.stn_code])
+        # the announcements carry on until another station is picked or stopped
+        engine = self.dashboard.engine
+        self.picker.set_running([] if engine.stopped else [engine.stn_code])
         self.pages.setCurrentWidget(self.picker)
         self.setWindowTitle(MAP_TITLE)
 

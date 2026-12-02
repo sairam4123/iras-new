@@ -18,6 +18,12 @@ BOARD_CONFIG = ETrainArrivalDepartureConfig(
     exclude_parcel_services=False,
     limit=None,  # type: ignore
 )
+# a time set by hand -> etrain.info's expected time, its delay, the timetable's
+TIME_FIELDS = {
+    "arr": ("exp_arr", "exp_arr_delay", "tt_arr"),
+    "dep": ("exp_dept", "exp_dept_delay", "tt_dept"),
+}
+TIME_WORDS = {"arr": "arrival", "dep": "departure"}
 
 
 def aged_priority(entry: dict, now: datetime.datetime) -> int:
@@ -27,6 +33,22 @@ def aged_priority(entry: dict, now: datetime.datetime) -> int:
     if not entry["age"] or waited <= 0 or entry["priority"] <= 1:
         return entry["priority"]
     return max(1, entry["priority"] - int(waited // entry["age"]))
+
+
+def play_order(entry: dict, now: datetime.datetime) -> tuple:
+    # within a priority the one with the fewest plays in its set goes first,
+    # so every train gets a turn before any plays again
+    plays_done = STAGES[entry["stage"]]["plays"] - entry["plays_left"]
+    return (aged_priority(entry, now), plays_done, entry["time"])
+
+
+def ann_details(train, arr_time, dep_time, delay_said: bool) -> dict:
+    # what the audio is made from, a change in any of it makes it again
+    return names.build_train_metadata(train, arr_time, dep_time)["train"] | {
+        "arr_delay": names.spoken_delay(timing.delay_minutes(train["exp_arr_delay"])),
+        "dept_delay": names.spoken_delay(timing.delay_minutes(train["exp_dept_delay"])),
+        "delay_said": delay_said,  # crossing DELAY_SAID_UNTIL changes the template
+    }
 
 
 def sch_time(hhmm, day, start: datetime.date | None) -> datetime.datetime | None:
@@ -120,7 +142,8 @@ class Engine:
     # fetches trains, builds their announcements and plays them, frontends
     # (console, Qt) send commands in and listen to events coming out:
     # "log" (str), "trains" (dict), "board" (list), "queue" (list),
-    # "now_playing" (entry or None), "fetching" (bool), "muted" (bool).
+    # "now_playing" (entry or None), "fetching" (bool), "muted" (bool),
+    # "stopped" (bool).
     # a fetch queues trains straight away, build_loop makes their audio after,
     # "building" on a queue entry or board row is True until it's made
 
@@ -133,6 +156,11 @@ class Engine:
         self.live: list[dict] = []  # the board as etrain.info gave it, ignored left out
         self.board: list[dict] = []  # every train on the board, see board_row
         self.pf_overrides: dict[str, str] = {}  # train no -> platform set by hand
+        # "arr" / "dep" -> train no -> (time set by hand, etrain.info's text then)
+        self.time_overrides: dict[str, dict[str, tuple[datetime.datetime, str]]] = {
+            "arr": {},
+            "dep": {},
+        }
         self.queue: dict[str, dict] = {}  # key -> entry, one per train
         self.via_codes: dict[str, list[str]] = {}  # train no -> via station codes
         self.schedules: dict[str, list[dict]] = {}  # train no -> its schedule
@@ -140,6 +168,7 @@ class Engine:
         self.unknown_words: dict[str, str] = {}  # train name word -> the name, logged
         self.logs = collections.deque(maxlen=200)
         self.paused = False
+        self.stopped = False  # stop() until set_station starts it again
         self.now_playing: dict | None = None
         self.cut_in: list[str] = []  # queue keys that play before anything else
         self.interrupted: str | None = None  # key cut short by announce, plays again
@@ -170,9 +199,7 @@ class Engine:
     def queue_list(self) -> list[dict]:
         # in the order they'd play if all were due now
         now = datetime.datetime.now()
-        return sorted(
-            self.queue.values(), key=lambda e: (aged_priority(e, now), e["time"])
-        )
+        return sorted(self.queue.values(), key=lambda e: play_order(e, now))
 
     # commands in
 
@@ -251,6 +278,64 @@ class Engine:
         self.emit_board()
         self.fetch_now()  # announced with the new platform
 
+    def set_time(self, train_no: str, which: str, text: str):
+        # an expected arrival ("arr") or departure ("dep") set by hand wins over
+        # etrain.info's until it's cleared or etrain.info's changes, the delay is
+        # worked out from it and the timetable
+        word = TIME_WORDS[which]
+        overrides = self.time_overrides[which]
+        text = text.strip()
+        if not text:
+            if overrides.pop(train_no, None):
+                self.log(f"{train_no}: {word} back to etrain.info's")
+                self.emit_board()
+                self.fetch_now()
+            return
+        train = next((t for t in self.live if t["train_no"] == train_no), None)
+        if train is None:
+            self.log(f"{train_no}: not on the board")
+            return
+        field, _, sch_field = TIME_FIELDS[which]
+        if train[field].lower().startswith(("source", "dest")):
+            self.log(f"{train_no}: no {word} to set, it starts or ends here")
+            return
+        now = datetime.datetime.now()
+        try:
+            etrain_times = timing.parse_arrdep_time(train, now)
+            arr_time, dep_time = timing.parse_arrdep_time(self.with_set(train), now)
+        except Exception:
+            self.log(f"{train_no}: can't read etrain.info's times, {word} not set")
+            return
+        # the day that puts it closest to etrain.info's time, past midnight is tomorrow
+        near = etrain_times[0 if which == "arr" else 1]
+        if near is None:
+            try:
+                near = timing.nearest_time(train[sch_field], now)
+            except ValueError:
+                near = now
+        try:
+            when = timing.nearest_time(text, near)
+        except ValueError:
+            self.log(f"{train_no}: {text} isn't a time, type it as HH:MM")
+            return
+        # arriving after it leaves leaves nothing to announce, so it isn't taken
+        if which == "arr" and dep_time and when > dep_time.replace(second=0):
+            self.log(
+                f"{train_no}: arrival {when:%H:%M} is after the departure "
+                f"{dep_time:%H:%M}, not set"
+            )
+            return
+        if which == "dep" and arr_time and when < arr_time.replace(second=0):
+            self.log(
+                f"{train_no}: departure {when:%H:%M} is before the arrival "
+                f"{arr_time:%H:%M}, not set"
+            )
+            return
+        overrides[train_no] = (when, train[field])
+        self.log(f"{train_no}: {word} set to {timing.clock_text(when, now)}")
+        self.emit_board()
+        self.fetch_now()  # announced with the new time
+
     def set_ignored(self, words: dict[str, bool]):
         self.apply_settings({"ignored_trains": words})
 
@@ -280,11 +365,35 @@ class Engine:
     def set_station(self, stn_code: str, stn_name: str):
         self.stn_code = stn_code
         self.stn_name = stn_name
+        self.stopped = False
+        self.clear_station()
+        self.log(f"Station changed to {stn_name} ({stn_code})")
+        self.emit("stopped", False)
+        self.emit("trains", self.trains)
+        self.emit_board()
+        self.emit("queue", self.queue_list())
+        self.fetch_now()
+
+    def stop(self):
+        # nothing is fetched or played until set_station starts it again
+        if self.stopped:
+            return
+        self.stopped = True
+        self.clear_station()
+        self.log(f"Announcements stopped at {self.stn_name} ({self.stn_code})")
+        self.emit("stopped", True)
+        self.emit("trains", self.trains)
+        self.emit_board()
+        self.emit("queue", self.queue_list())
+
+    def clear_station(self):
         self.trains.clear()
         self.queue.clear()
         self.cut_in.clear()
         self.live.clear()
         self.pf_overrides.clear()
+        for overrides in self.time_overrides.values():
+            overrides.clear()
         self.via_codes.clear()  # via stations depend on where we are
         self.schedules.clear()
         self.coach_pos_hints.clear()
@@ -292,11 +401,6 @@ class Engine:
         self.next_fetch = None  # the board waits for the first fetch again
         self.fetch_failed = False
         player.stop()
-        self.log(f"Station changed to {stn_name} ({stn_code})")
-        self.emit("trains", self.trains)
-        self.emit_board()
-        self.emit("queue", self.queue_list())
-        self.fetch_now()
 
     # fetching
 
@@ -306,6 +410,9 @@ class Engine:
     async def fetch_loop(self):
         while True:
             self.fetch_wake.clear()
+            if self.stopped:
+                await self.fetch_wake.wait()  # set_station wakes it
+                continue
             self.fetching = True
             self.emit("fetching", True)
             try:
@@ -319,6 +426,8 @@ class Engine:
             self.next_fetch = datetime.datetime.now() + datetime.timedelta(
                 seconds=settings.FETCH_EVERY
             )
+            if self.stopped:
+                self.next_fetch = None  # stopped while fetching
             self.emit("fetching", False)
             try:
                 await asyncio.wait_for(self.fetch_wake.wait(), settings.FETCH_EVERY)
@@ -334,17 +443,18 @@ class Engine:
         etrain = ETrainAPIAsync(captcha_resolver=self.captcha_resolver)
         async with etrain, self.etrain_lock:
             live = await etrain.get_live_station(stn_code, self.stn_name, BOARD_CONFIG)
-        if stn_code != self.stn_code:
-            return  # station changed while fetching, these are stale
+        if stn_code != self.stn_code or self.stopped:
+            return  # station changed or stopped while fetching, these are stale
         self.live = [t for t in live if not settings.ignored(t["train_name"])]
         on_board = {train["train_no"] for train in self.live}
         for train_no in list(self.pf_overrides):
             if train_no not in on_board:
                 del self.pf_overrides[train_no]  # it left, so does its platform
+        self.drop_stale_times(now)
 
         seen = set()
         for train in self.live:
-            train = self.with_pf(train)
+            train = self.with_set(train)
             if not train["tt_pf"] or train["tt_pf"].startswith("-"):
                 continue  # no platform yet, nothing to announce
             ann_type = timing.choose_msg(train, cur_time=now)
@@ -365,12 +475,58 @@ class Engine:
         self.emit_board()
         self.emit("queue", self.queue_list())
 
-    def with_pf(self, train: dict) -> dict:
-        pf = self.pf_overrides.get(train["train_no"])
-        return train | {"tt_pf": pf} if pf else train
+    def drop_stale_times(self, now: datetime.datetime):
+        # times set by hand go with the train, or when etrain.info has a new one
+        on_board = {train["train_no"]: train for train in self.live}
+        for which, overrides in self.time_overrides.items():
+            field = TIME_FIELDS[which][0]
+            for train_no, (_, seen) in list(overrides.items()):
+                train = on_board.get(train_no)
+                if train is None:
+                    del overrides[train_no]
+                elif train[field] != seen:
+                    del overrides[train_no]
+                    self.log(
+                        f"{train_no}: etrain.info has a new {TIME_WORDS[which]}, "
+                        "the one set by hand is cleared"
+                    )
+        # etrain.info moving the other time past one set by hand would leave
+        # nothing to announce, so its own times win again
+        set_by_hand = set(self.time_overrides["arr"]) | set(self.time_overrides["dep"])
+        for train_no in set_by_hand:
+            try:
+                arr_time, dep_time = timing.parse_arrdep_time(
+                    self.with_set(on_board[train_no]), now
+                )
+            except Exception:
+                continue
+            if arr_time and dep_time and arr_time > dep_time:
+                for overrides in self.time_overrides.values():
+                    overrides.pop(train_no, None)
+                self.log(
+                    f"{train_no}: times set by hand clash with etrain.info's, cleared"
+                )
+
+    def with_set(self, train: dict) -> dict:
+        # the platform and expected times set by hand over etrain.info's, the
+        # delay worked out again from a time set by hand
+        train_no = train["train_no"]
+        changes = {}
+        pf = self.pf_overrides.get(train_no)
+        if pf:
+            changes["tt_pf"] = pf
+        for which, (field, delay_field, sch_field) in TIME_FIELDS.items():
+            if train_no not in self.time_overrides[which]:
+                continue
+            when = self.time_overrides[which][train_no][0]
+            changes[field] = timing.board_time_text(when)
+            delay = timing.delay_since(when, train[sch_field])
+            if delay:
+                changes[delay_field] = delay  # no timetable time, etrain.info's stays
+        return train | changes if changes else train
 
     def board_row(self, train: dict, now: datetime.datetime) -> dict:
-        train = self.with_pf(train)
+        train = self.with_set(train)
         try:
             arr_time, dep_time = timing.parse_arrdep_time(train, now)
         except Exception:
@@ -387,6 +543,8 @@ class Engine:
             "sch_dep": train["tt_dept"],  # "HH:MM", "--" where it ends
             "exp_arr": arr_time,  # None where it starts
             "exp_dep": dep_time,  # None where it ends
+            "arr_set": train["train_no"] in self.time_overrides["arr"],  # by hand
+            "dep_set": train["train_no"] in self.time_overrides["dep"],
             "arr_delay": train["exp_arr_delay"],  # "RT" or "HH:MM" late
             "dep_delay": train["exp_dept_delay"],
             "stage": TYPE_NAMES[announced["stage"]] if announced else None,
@@ -402,7 +560,8 @@ class Engine:
         # queued straight away, build_loop makes the audio after
         train_no = train["train_no"]
         arr_time, dep_time = timing.parse_arrdep_time(train, now)
-        details = names.build_train_metadata(train, arr_time, dep_time)["train"]
+        delay_said = timing.says_delay(arr_time, now)
+        details = ann_details(train, arr_time, dep_time, delay_said)
         old = self.trains.get(train_no)
         if old and old["stage"] == ann_type and old["details"] == details:
             return  # nothing changed, nothing to say
@@ -420,6 +579,7 @@ class Engine:
             "details": details,
             "live": train,  # what build_loop makes the audio from
             "times": (arr_time, dep_time),
+            "delay_said": delay_said,  # as of this fetch, so the build matches details
             "building": True,
         }
         stage = TYPE_NAMES[ann_type]
@@ -484,10 +644,11 @@ class Engine:
         try:
             via = await self.via_stations(etrain, live)
             # the schedule teaches names.py station codes the name may use, "SMVB"
-            details = names.build_train_metadata(live, *train["times"])["train"]
+            details = ann_details(live, *train["times"], train["delay_said"])
             self.log_unknown_words(live["train_name"])
+            ann_type = timing.ann_type_for(train["stage"], live, train["delay_said"])
             ann_file = await build.build_announcement(
-                train_no, train["name"], train["stage"], details | {"via": via}
+                train_no, train["name"], ann_type, details | {"via": via}
             )
         except Exception as e:
             self.log(f"Failed to build {train_no}: {e}")
@@ -643,7 +804,7 @@ class Engine:
         ]
         if not ready:
             return None
-        return min(ready, key=lambda e: (aged_priority(e, now), e["time"]))
+        return min(ready, key=lambda e: play_order(e, now))
 
     def played(self, entry: dict):
         if self.queue.get(entry["key"]) is not entry:
@@ -660,7 +821,7 @@ class Engine:
 
     async def play_loop(self):
         while True:
-            entry = None if self.paused else self.next_entry()
+            entry = None if self.paused or self.stopped else self.next_entry()
             if entry is None:
                 await asyncio.sleep(0.5)
                 continue

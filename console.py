@@ -29,10 +29,11 @@ STATE_COLOURS = {
     "PLAYING": "\x1b[32m",  # green
     "PAUSED": "\x1b[33m",  # yellow
     "IDLE": "\x1b[2m",  # dim
+    "STOPPED": "\x1b[2m",
 }
 
 HELP = """Commands:
-  trains              every train on the board, * = platform set by hand
+  trains              every train on the board, * = platform or time set by hand
   queue               what plays next
   skip                stop the current announcement
   pause / resume      hold and continue playback
@@ -43,6 +44,8 @@ HELP = """Commands:
   announce <train>    play a train now, what was playing goes again after
   info <train>        where a train is and its schedule, >> marks where it is
   pf <train> [pf]     set a train's platform, leave it out to clear
+  arr <train> [HH:MM] set a train's expected arrival, leave it out to clear
+  dep <train> [HH:MM] set a train's expected departure, leave it out to clear
   ignore [word]       list ignored train words, or switch one on/off
   ignore remove <w>   forget an ignored word
   settings            every setting and its value
@@ -53,8 +56,9 @@ HELP = """Commands:
                         set coach_pos arrival,departure, set chime.train.gain 4
   defaults            every setting back to its default (the volume stays)
   log [n]             last n log lines (20)
-  station <name>      switch station, name or code
-  help                this
+  station <name>      switch station, name or code, starts it if stopped
+  stop / start        stop fetching and announcing, start this station again
+  help               this
   quit                exit"""
 
 stations: dict[str, dict] = {}
@@ -200,7 +204,9 @@ def status_text(engine: Engine) -> tuple[str, str]:
         )
         return state, line
 
-    if engine.paused:
+    if engine.stopped:
+        state, line = "STOPPED", "STOPPED  start to announce again"
+    elif engine.paused:
         state, line = "PAUSED", "PAUSED   queue held"
     elif not engine.queue:
         state, line = "IDLE", "IDLE     queue empty"
@@ -285,14 +291,18 @@ def show_trains(engine: Engine):
         sch_arr = row["sch_arr"] if row["sch_arr"] != "--" else "–"
         sch_dep = row["sch_dep"] if row["sch_dep"] != "--" else "–"
         pf = row["pf"] + ("*" if row["pf_set"] else "")
+        exp_arr = timing.clock_text(row["exp_arr"], now)
+        exp_arr += "*" if row["arr_set"] else ""
+        exp_dep = timing.clock_text(row["exp_dep"], now)
+        exp_dep += "*" if row["dep_set"] else ""
         stage = STAGE_LABELS.get(row["stage"], "") if row["stage"] else ""
         if row["building"]:
             stage += " (making)"  # its announcement isn't ready yet
         print(
             f"{row['no']:>6}  {row['name'][:24]:<24} "
             f"{row['src'] + ' → ' + row['dest']:<12} PF {pf:<4} "
-            f"arr {sch_arr:>5} / {timing.clock_text(row['exp_arr'], now):<5}  "
-            f"dep {sch_dep:>5} / {timing.clock_text(row['exp_dep'], now):<5}  "
+            f"arr {sch_arr:>5} / {exp_arr:<6} "
+            f"dep {sch_dep:>5} / {exp_dep:<6} "
             f"{timing.board_delay(row):<16} {stage}"
         )
 
@@ -499,6 +509,12 @@ def run_command(engine: Engine, cmd: str, arg: str):
             print("Usage: pf <train on the board> [platform]")
             return
         engine.set_pf(train_no, pf)
+    elif cmd in ("arr", "dep"):
+        train_no, _, time_ = arg.partition(" ")
+        if not any(row["no"] == train_no for row in engine.board):
+            print(f"Usage: {cmd} <train on the board> [HH:MM]")
+            return
+        engine.set_time(train_no, cmd, time_)
     elif cmd == "ignore":
         ignore_command(engine, arg)
     elif cmd == "settings":
@@ -517,6 +533,13 @@ def run_command(engine: Engine, cmd: str, arg: str):
             print("Usage: station <name or code>")
             return
         engine.set_station(*found)
+    elif cmd == "stop":
+        engine.stop()
+    elif cmd == "start":
+        if not engine.stopped:
+            print("Already announcing, stop first.")
+            return
+        engine.set_station(engine.stn_code, engine.stn_name)
     else:
         print(f"Unknown command: {cmd}, try help")
 

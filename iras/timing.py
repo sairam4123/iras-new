@@ -1,6 +1,11 @@
 import datetime
 
-from .build import TYPES
+from .build import TYPE_NAMES, TYPES
+
+LATE_AFTER = 5  # minutes, a train this late or less is said to be on time
+# minutes before the arrival, the arrival says the delay until then, after that
+# the time and platform alone, the train is close
+DELAY_SAID_UNTIL = 12
 
 
 def closest_date(day: int, cur_time: datetime.datetime) -> datetime.date:
@@ -27,14 +32,57 @@ def parse_day_time(
     )
 
 
-def delay_text(delay: str) -> str:
-    # etrain.info gives "RT" (right time) or how late as "HH:MM"
+def nearest_time(hhmm: str, near: datetime.datetime) -> datetime.datetime:
+    # "HH:MM" on the day, yesterday, today or tomorrow, that puts it closest to
+    # near, ValueError for anything that isn't a time, like "--"
+    clock = datetime.datetime.strptime(hhmm.strip(), "%H:%M").time()
+    times = [
+        datetime.datetime.combine(near.date() + datetime.timedelta(days=step), clock)
+        for step in (-1, 0, 1)
+    ]
+    return min(times, key=lambda when: abs(when - near))
+
+
+def board_time_text(when: datetime.datetime) -> str:
+    # etrain.info's own "HH:MM, D Mon", so parse_arrdep_time reads it back
+    return f"{when:%H:%M}, {when.day} {when:%b}"
+
+
+def delay_since(when: datetime.datetime, sch: str) -> str | None:
+    # etrain.info's "HH:MM" late or "RT", from the timetable's "HH:MM" on the day
+    # closest to when, None where there's no timetable time
+    try:
+        sch_time = nearest_time(sch, when)
+    except ValueError:
+        return None
+    minutes = int((when - sch_time).total_seconds() // 60)
+    if minutes <= 0:
+        return "RT"  # etrain.info has no early, the board says on time
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def split_delay(delay: str) -> tuple[int, int] | None:
+    # etrain.info gives "RT" (right time) or how late as "HH:MM", None for anything else
     if not delay or delay == "RT":
-        return "On time"
+        return 0, 0
     try:
         hr, min_ = (int(part) for part in delay.split(":"))
     except ValueError:
+        return None
+    return hr, min_
+
+
+def delay_minutes(delay: str) -> int:
+    # something new counts as on time, nothing is said that isn't known
+    hr, min_ = split_delay(delay) or (0, 0)
+    return hr * 60 + min_
+
+
+def delay_text(delay: str) -> str:
+    parts = split_delay(delay)
+    if parts is None:
         return delay  # something new, show it as it is
+    hr, min_ = parts
     if not hr and not min_:
         return "On time"
     if not hr:
@@ -167,9 +215,9 @@ def choose_msg(train, cur_time: datetime.datetime) -> int | None:
     elif (
         arr_time is not None and dep_time is None
     ):  # Coming from somewhere and not originating here.
-        if arr_time > cur_time and (arr_time - cur_time).total_seconds() < 3 * 60:
+        if arr_time > cur_time and (arr_time - cur_time).total_seconds() < 2 * 60:
             msg_type = TYPES["arrival_on"]
-        elif arr_time > cur_time and (arr_time - cur_time).total_seconds() < 10 * 60:
+        elif arr_time > cur_time and (arr_time - cur_time).total_seconds() < 7 * 60:
             msg_type = TYPES["arrival_shortly"]
         elif arr_time > cur_time and (arr_time - cur_time).total_seconds() < 30 * 60:
             msg_type = TYPES["arrival"]
@@ -186,7 +234,7 @@ def choose_msg(train, cur_time: datetime.datetime) -> int | None:
         if arr_time > cur_time and (arr_time - cur_time).total_seconds() < 2 * 60:
             msg_type = TYPES["arrival_on_middle"]
             print("Generating arriving on message.")
-        elif arr_time > cur_time and (arr_time - cur_time).total_seconds() < 10 * 60:
+        elif arr_time > cur_time and (arr_time - cur_time).total_seconds() < 7 * 60:
             msg_type = TYPES["arrival_shortly_middle"]
             print("Generating arriving shortly message.")
         elif arr_time > cur_time and (arr_time - cur_time).total_seconds() < 30 * 60:
@@ -220,6 +268,26 @@ def choose_msg(train, cur_time: datetime.datetime) -> int | None:
             (dep_time - cur_time).total_seconds(),
         )
     return msg_type
+
+
+def says_delay(arr_time: datetime.datetime | None, cur_time: datetime.datetime) -> bool:
+    return (
+        arr_time is not None
+        and (arr_time - cur_time).total_seconds() >= DELAY_SAID_UNTIL * 60
+    )
+
+
+def ann_type_for(ann_type: int, train, delay_said: bool) -> int:
+    # the template a stage's audio is made from, the arrival says the delay or
+    # that it's on time, ready for departure only says it when it's late
+    stage = TYPE_NAMES[ann_type]
+    if stage in ("arrival", "arrival_middle") and delay_said:
+        late = delay_minutes(train["exp_arr_delay"]) > LATE_AFTER
+        return TYPES[f"{stage}_late" if late else f"{stage}_on_time"]
+    dept_late = delay_minutes(train["exp_dept_delay"]) > LATE_AFTER
+    if stage == "departure_ready" and dept_late:
+        return TYPES["departure_ready_late"]
+    return ann_type
 
 
 def choose_priority_time(

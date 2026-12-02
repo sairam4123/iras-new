@@ -15,6 +15,7 @@ ICON_FILES = {
 ICONS = {
     "play": ("play.fill", QIcon.ThemeIcon.MediaPlaybackStart),
     "pause": ("pause.fill", QIcon.ThemeIcon.MediaPlaybackPause),
+    "stop": ("stop.fill", QIcon.ThemeIcon.MediaPlaybackStop),
     "skip": ("forward.end.fill", QIcon.ThemeIcon.MediaSkipForward),
     "fetch": ("arrow.clockwise", QIcon.ThemeIcon.ViewRefresh),
     "settings": ("gearshape", QIcon.ThemeIcon.DocumentProperties),
@@ -26,6 +27,7 @@ ICONS = {
     "add": ("plus", QIcon.ThemeIcon.ListAdd),
     "remove": ("minus", QIcon.ThemeIcon.ListRemove),
     "back": ("chevron.left", QIcon.ThemeIcon.GoPrevious),
+    "return": ("arrow.uturn.backward", QIcon.ThemeIcon.GoPrevious),
     "up": ("chevron.up", QIcon.ThemeIcon.GoUp),
     "down": ("chevron.down", QIcon.ThemeIcon.GoDown),
     "open": ("chevron.down", QIcon.ThemeIcon.GoDown),

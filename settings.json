@@ -4,25 +4,29 @@
       "priority": 5,
       "plays": 2,
       "gap": 60,
-      "repeat": 150
+      "repeat": 150,
+      "age": 600
     },
     "arrival_middle": {
       "priority": 5,
       "plays": 2,
       "gap": 60,
-      "repeat": 150
+      "repeat": 150,
+      "age": 600
     },
     "arrival_on": {
       "priority": 1,
       "plays": 3,
       "gap": 10,
-      "repeat": 70
+      "repeat": 70,
+      "age": null
     },
     "arrival_on_middle": {
       "priority": 1,
       "plays": 3,
       "gap": 5,
-      "repeat": 70
+      "repeat": 70,
+      "age": null
     }
   },
   "intros": {
@@ -37,5 +41,5 @@
       0
     ]
   },
-  "volume": 5
+  "volume": 15
 }

@@ -715,6 +715,7 @@ class MapPicker(QWidget):
         self.stations = stations
         self.on_pick = on_pick  # called with (stn_code, stn_name)
         self.on_resume = None  # shows the dashboard again, set once there is one
+        self.on_stop = None  # stops the announcements, set with on_resume
         self.results: list[str] = []
         self.selected: str | None = None
         self.running: list[str] = []  # stations announcing now, set by the dashboard
@@ -743,11 +744,19 @@ class MapPicker(QWidget):
         self.card_title = QLabel(objectName="title")
         self.card_detail = QLabel(objectName="detail")
         self.start_btn = QPushButton("Start announcements", objectName="primary")
+        # in its place where it's already announcing
+        self.stop_btn = QPushButton("Stop announcements", objectName="secondary")
+        self.return_btn = QPushButton("Return", objectName="primary")
+        self.return_btn.setToolTip("Back to the announcements")
         cancel_btn = QPushButton("Cancel", objectName="secondary")
         self.start_btn.clicked.connect(self.start)
+        self.stop_btn.clicked.connect(self.stop)
+        self.return_btn.clicked.connect(lambda: self.on_resume())
         cancel_btn.clicked.connect(self.deselect)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
+        buttons.addWidget(self.stop_btn)
+        buttons.addWidget(self.return_btn)
         buttons.addWidget(self.start_btn)
         buttons.addWidget(cancel_btn)
         buttons.addStretch()
@@ -769,12 +778,18 @@ class MapPicker(QWidget):
         )
         return_btn = QPushButton("Return", objectName="primary")
         return_btn.setToolTip("Back to the announcements")
+        return_btn.setIcon(icon("return"))
         # the card only shows once the dashboard is up and on_resume is set
         return_btn.clicked.connect(lambda: self.on_resume())
+        stop_btn = QPushButton("Stop", objectName="secondary")
+        stop_btn.setIcon(icon("stop"))
+        stop_btn.setToolTip("Stop the announcements")
+        stop_btn.clicked.connect(self.stop)
         layout = QHBoxLayout(self.running_card)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         layout.addWidget(self.running_name)
+        layout.addWidget(stop_btn)
         layout.addWidget(return_btn)
         self.running_card.hide()
 
@@ -962,11 +977,11 @@ class MapPicker(QWidget):
             details.append("location unknown")
         self.card_title.setText(station_name(stn))
         self.card_detail.setText("  ·  ".join(d for d in details if d))
-        # picking where it's already announcing just goes back to it
-        if code in self.running:
-            self.start_btn.setText("Back to announcements")
-        else:
-            self.start_btn.setText("Start announcements")
+        # where it's already announcing, stop it or go back to it
+        running = code in self.running
+        self.start_btn.setVisible(not running)
+        self.stop_btn.setVisible(running)
+        self.return_btn.setVisible(running)
         self.station_card.show()
         self.place_overlays()
         self.view.select(code)
@@ -991,6 +1006,13 @@ class MapPicker(QWidget):
         else:
             self.running_card.hide()
         self.place_overlays()
+
+    def stop(self):
+        # the buttons only show while something runs, so on_stop is set by then
+        self.on_stop()
+        self.set_running([])
+        if self.selected:
+            self.select(self.selected)  # its card goes back to Start
 
     def start(self):
         if self.selected:
