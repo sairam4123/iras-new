@@ -1,5 +1,7 @@
 import asyncio
+import json
 import traceback
+from pathlib import Path
 from typing import Any
 
 import pydub
@@ -58,6 +60,14 @@ INTROS = {
 # file name -> sound, filled by load() and by intro_for when settings pick another
 intro_sounds: dict[str, pydub.AudioSegment] = {}
 
+TEXT_GAP = " " * 8  # between languages on the ticker
+STATION_KEYS = ("src", "dest", "via")  # said in lower case, shown capitalised
+
+# announcement file name -> what it says, for the dashboard's ticker. a rebuild
+# writes the same file, so the text is replaced with the audio
+ANN_TEXTS_FILE = DATA / "anns" / "texts.json"
+ann_texts: dict[str, str] = {}
+
 ann_types_text = {
     TYPES["arrival"]: arrival,
     TYPES["arrival_shortly"]: arrival_shortly,
@@ -85,6 +95,18 @@ def load():
         file: vox.load_audio(INTRO_SOUNDS_FOLDER / file)
         for file, _, _ in INTROS.values()
     }
+    if ANN_TEXTS_FILE.exists():
+        try:
+            ann_texts.update(json.loads(ANN_TEXTS_FILE.read_text(encoding="utf-8")))
+        except Exception as e:
+            print(f"Can't read {ANN_TEXTS_FILE}, the ticker starts empty: {e}")
+
+
+def save_text(ann_file: Path, text: str):
+    ann_texts[ann_file.name] = text
+    ANN_TEXTS_FILE.write_text(
+        json.dumps(ann_texts, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
 
 def intro_sound_files() -> list[str]:
@@ -138,7 +160,32 @@ async def build_coach_pos(train_no: str, train_name: str, coach_pos_hints: list[
     )
     # ffmpeg takes a while, off the loop so the dashboard doesn't freeze
     await asyncio.to_thread(announcement.export, str(ann_file), format="mp3")
+    save_text(
+        ann_file, vox.announcement_text(coach_pos["en"], written(train, train_name), "en")
+    )
     return ann_file
+
+
+def written(train: dict[str, Any], train_name: str) -> dict[str, Any]:
+    # the ticker's values: the name as on the board, station names capitalised
+    shown = train | {"name": train_name}
+    for key in STATION_KEYS:
+        value = train.get(key)
+        if isinstance(value, list):
+            shown[key] = [name.title() for name in value]
+        elif value:
+            shown[key] = value.title()
+    return shown
+
+
+def announcement_text(ann_type, train: dict[str, Any], train_name: str) -> str:
+    # in the order create_announcement_for says them
+    shown = written(train, train_name)
+    return TEXT_GAP.join(
+        vox.announcement_text(hints, shown, lang)
+        for lang in LANGUAGES
+        if (hints := match_type(ann_type, lang))
+    )
 
 
 async def create_announcement_for(ann_type, train: dict[str, Any], languages=LANGUAGES):
@@ -186,4 +233,5 @@ async def build_announcement(train_no: str, train_name: str, ann_type, train: di
         ANNOUNCEMENTS_PATH / f"{train_no}_{train_name.replace(' ', '_')}_{type_name}.mp3"
     )
     await asyncio.to_thread((announcement + 3).export, str(ann_file), format="mp3")
+    save_text(ann_file, announcement_text(ann_type, train, train_name))
     return ann_file

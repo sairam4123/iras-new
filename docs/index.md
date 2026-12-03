@@ -4,7 +4,6 @@
 
 | Feature | Plan | Status | Revised |
 | --- | --- | --- | --- |
-| Announcement text ticker | [dashboard/announcement-ticker](plans/dashboard/announcement-ticker/plan.md) | pending user approval | 2026-12-03 |
 
 ## Scheduled for later
 
@@ -20,3 +19,4 @@
 | Train details panel: current position and schedule | [dashboard/train-details](plans/dashboard/train-details/plan-done.md) | completed | 2026-12-03 |
 | Expected arrival and departure times set by hand | [dashboard/expected-time-overrides](plans/dashboard/expected-time-overrides/plan-done.md) | completed | 2026-12-03 |
 | Running on time and running late in arrival and departure announcements | [announcements/running-status](plans/announcements/running-status/plan-done.md) | completed | 2026-12-03 |
+| Announcement text ticker | [dashboard/announcement-ticker](plans/dashboard/announcement-ticker/plan-done.md) | awaiting user testing | 2026-12-03 |

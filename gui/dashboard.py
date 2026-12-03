@@ -2,7 +2,7 @@ import asyncio
 import datetime
 
 from PySide6.QtCore import QItemSelectionModel, QPointF, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QStaticText
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -36,6 +36,8 @@ from .stations import station_name
 from .theme import current_theme
 
 REFRESH_MS = 500  # progress bar and countdowns
+TICKER_SPEED = 70  # px a second, faster when the text wouldn't end with the audio
+TICKER_MS = 30  # the ticker's own redraw, REFRESH_MS would make it jump
 LOG_HEIGHT = 180  # px, the log panel when it's open
 LOG_LINES = 200  # same as engine.logs
 QUEUE_WIDTH = 340  # px, the queue sidebar when it opens
@@ -253,6 +255,56 @@ def route_rows(stops: list[dict], start: datetime.date | None) -> list[dict]:
     return rows
 
 
+class Ticker(QLabel):
+    # the announcement's text running right to left once while it plays, placed
+    # by player.position() so it stops with a pause and goes on with the audio
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("detail")  # its font from the stylesheet
+        self.setSizePolicy(FIT_WIDTH, QSizePolicy.Policy.Fixed)
+        self.entry = None  # what's playing, engine makes a new dict each play
+        self.static = QStaticText()  # laid out once, not every frame
+        self.text_width = 0
+        self.speed = TICKER_SPEED
+        self.timer = QTimer(self, interval=TICKER_MS)
+        self.timer.timeout.connect(self.update)
+
+    def sizeHint(self):
+        return QSize(0, self.fontMetrics().height())
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def show_entry(self, entry: dict | None):
+        if entry is self.entry:
+            return
+        self.entry = entry
+        if entry and entry["text"]:
+            self.static = QStaticText(entry["text"])
+            self.static.setTextFormat(Qt.TextFormat.PlainText)
+            self.text_width = self.fontMetrics().horizontalAdvance(entry["text"])
+            # in from the right and off the left by the time the audio ends
+            distance = self.width() + self.text_width
+            seconds = entry["seconds"]
+            self.speed = max(TICKER_SPEED, distance / seconds) if seconds else 0
+            self.timer.start()
+        else:
+            self.timer.stop()
+        self.update()
+
+    def paintEvent(self, event):
+        if not self.entry or not self.entry["text"] or not self.speed:
+            return
+        x = self.width() - player.position() / 1000 * self.speed
+        if x + self.text_width <= 0:
+            return  # done, the row stays empty till the next one
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(QColor(current_theme()["muted"]))
+        top = (self.height() - self.fontMetrics().height()) / 2
+        painter.drawStaticText(QPointF(x, top), self.static)
+
+
 class LinesDelegate(QStyledItemDelegate):
     # a cell's lines of text, each with its own colour and font, from the
     # item's UserRole: {"lines": [(text, colour, LINE_FONTS kind)], "top": px}
@@ -465,6 +517,8 @@ class Dashboard(QWidget):
         layout.setSpacing(10)
         layout.addLayout(row1)
         layout.addLayout(row2)
+        self.ticker = Ticker()
+        layout.addWidget(self.ticker)
 
         # the whole board, the queue in a sidebar next to it
         board_card, layout = card_with_header("Trains")
@@ -753,6 +807,7 @@ class Dashboard(QWidget):
     def refresh_now_playing(self):
         engine = self.engine
         entry = engine.now_playing
+        self.ticker.show_entry(entry)
         if entry:
             state = "PAUSED" if player.paused else "PLAYING"
             total = entry["seconds"]

@@ -487,6 +487,29 @@ def fill_train_details(ann_hints: list[str], train: dict[str, Any]) -> list[str]
     return final_hints
 
 
+def announcement_text(ann_hints: list[str], train: dict[str, Any], lang: str) -> str:
+    # what the audio says, as text: the train number stays in digits and endings
+    # like "-இல்" go on the word before
+    words = []
+    for ann_hint in ann_hints:
+        match = TRAIN_HINT_REGEX.match(ann_hint)
+        if not match:
+            words.append(ann_hint)
+            continue
+        value = train[match.group(1)]
+        words += value if isinstance(value, list) else [str(value)]
+    text = ""
+    for word in words:
+        match = ANN_HINT_REGEX.match(word)
+        if match:
+            key = match.group(1)
+            word = texts[lang].get(key) or number_map.get(key, {}).get(lang, key)
+        if text and not word.startswith("-"):
+            text += " "
+        text += word
+    return text
+
+
 async def create_announcement_sound(
     ann_hints: list[str], train: dict[str, Any], lang: str
 ) -> pydub.AudioSegment | None:

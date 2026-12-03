@@ -833,7 +833,10 @@ class Engine:
                 self.log(f"Can't load {entry['ann_file']}: {e}")
                 self.queue.pop(entry["key"], None)
                 continue
-            self.now_playing = entry | {"seconds": len(seg) / 1000}
+            self.now_playing = entry | {
+                "seconds": len(seg) / 1000,
+                "text": build.ann_texts.get(entry["ann_file"].name, ""),
+            }
             self.emit("now_playing", self.now_playing)
             await player.play(seg)  # a skip counts as played
             self.now_playing = None
